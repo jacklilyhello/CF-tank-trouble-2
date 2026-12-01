@@ -64,7 +64,18 @@ async function play() {
                 missing.push(response.status() + " " + response.url());
             }
         });
-        page.on("pageerror", error => errors.push(error.message));
+        // Desktop Chrome does not support the classic game's optional orientation lock.
+        const desktopOrientationMessages = new Set([
+            "A call to screen.orientation.lock() or screen.orientation.unlock() canceled this call.",
+            "screen.orientation.lock() is not available on this device."
+        ]);
+        page.on("pageerror", error => {
+            if (desktopOrientationMessages.has(error.message)) {
+                console.log("Desktop orientation API:", error.message);
+            } else {
+                errors.push(error.message);
+            }
+        });
         await page.goto(site, { waitUntil: "domcontentloaded" });
         await page.waitForFunction(() => window.cr_getC2Runtime?.()?.running_layout?.name === "Menu",
             undefined, { timeout: 60000 });
