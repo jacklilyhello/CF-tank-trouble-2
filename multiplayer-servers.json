@@ -1,0 +1,10 @@
+{
+  "server_list": [
+    {
+      "name": "Scirra Multiplayer",
+      "url": "wss://multiplayer.scirra.com",
+      "operator": "Scirra",
+      "operator_website": "https://www.scirra.com/"
+    }
+  ]
+}
