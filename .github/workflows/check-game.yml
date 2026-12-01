@@ -1,0 +1,30 @@
+name: Check game
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  game:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Check out the proposed tree
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install the browser test driver
+        run: npm install --prefix "$RUNNER_TEMP/game-check" --ignore-scripts --no-fund --no-audit --no-package-lock playwright-core@1.56.1
+
+      - name: Verify the files and launch the game in Chrome
+        env:
+          NODE_PATH: ${{ runner.temp }}/game-check/node_modules
+        run: |
+          python3 -m http.server 8173 --bind 127.0.0.1 >"$RUNNER_TEMP/game-server.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          curl --fail --silent --retry 10 --retry-connrefused http://127.0.0.1:8173/index.html --output /dev/null
+          CHROME_BIN="$(command -v google-chrome)" node .github/check-game.cjs
