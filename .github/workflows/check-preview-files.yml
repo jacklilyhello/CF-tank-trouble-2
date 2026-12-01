@@ -1,0 +1,25 @@
+name: Verify live preview files
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  live-files:
+    if: >-
+      github.repository == 'jacklilyhello/CF-tank-trouble-2' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(github.event.pull_request.body, 'Preview URL: https://')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Check out the PR head for byte comparisons
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Compare live files, content types and commit SHA
+        run: node .github/check-preview-files.cjs

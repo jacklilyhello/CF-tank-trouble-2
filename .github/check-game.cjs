@@ -82,20 +82,21 @@ function allowedService(host) {
         /^s-[a-z0-9-]+\.firebaseio\.com$/.test(host);
 }
 
-function auditNetwork(page) {
+function auditNetwork(page, origin = site, onResult) {
+    const ownHost = new URL(origin).hostname;
     const hosts = new Set();
     const unexpected = new Set();
     const sockets = new Set();
     let reportedTraffic = false;
     function record(address, socket) {
         const u = new URL(address);
-        if (u.hostname === "127.0.0.1" || !["http:", "https:", "ws:", "wss:"].includes(u.protocol)) return;
+        if (u.hostname === ownHost || !["http:", "https:", "ws:", "wss:"].includes(u.protocol)) return;
         hosts.add(u.hostname);
         if (socket) sockets.add(u.hostname);
         const googleReport = u.hostname === "csi.gstatic.com" ||
             (u.hostname === "apis.google.com" && /\/(?:gen_204|js_error)(?:\/|$)/.test(u.pathname));
         if (!allowedService(u.hostname) || networkMarkers.test(address) || googleReport) {
-            unexpected.add(u.origin + u.pathname);
+            unexpected.add(u.origin + u.pathname.replace(/[A-Za-z0-9_=-]{32,}/g, "[redacted]"));
         }
     }
     function auditPayload(data) {
@@ -104,19 +105,30 @@ function auditNetwork(page) {
     }
     page.context().on("request", request => {
         record(request.url(), false);
-        if (request.method() === "POST" && new URL(request.url()).hostname.endsWith("firebaseio.com")) {
+        const url = new URL(request.url());
+        if (url.hostname.endsWith(".firebaseio.com")) {
+            for (const [name, value] of url.searchParams) {
+                // Firebase long polling carries encoded protocol messages in numbered segments.
+                if (/^d\d+$/.test(name)) auditPayload(Buffer.from(value.replace(/\./g, "="), "base64url").toString());
+            }
             auditPayload(request.postData());
         }
     });
     page.on("websocket", socket => {
         record(socket.url(), true);
-        socket.on("framesent", frame => auditPayload(frame.payload));
+        if (new URL(socket.url()).hostname.endsWith(".firebaseio.com")) {
+            socket.on("framesent", frame => auditPayload(Buffer.isBuffer(frame.payload) ? frame.payload.toString() : frame.payload));
+        }
     });
     return () => {
         console.log("Observed external hosts:", [...hosts].sort().join(", ") || "(none)");
         console.log("Observed WebSocket hosts:", [...sockets].sort().join(", ") || "(none)");
-        assert.deepEqual([...unexpected], []);
+        const observations = { hosts: [...hosts].sort(), sockets: [...sockets].sort(),
+            unexpected: [...unexpected], firebaseStatistics: reportedTraffic };
+        if (onResult) onResult(observations);
+        assert.deepEqual(observations.unexpected, []);
         assert.equal(reportedTraffic, false);
+        return observations;
     };
 }
 
@@ -125,7 +137,7 @@ async function waitForLayout(page, names, timeout = 30000) {
         names, { timeout });
 }
 
-async function usePowerUp(page, item) {
+async function usePowerUp(page, item, onEquipped) {
     // Fix only the pickup type and position so a random maze cannot put it out of reach.
     // The game handles the collision, equips the tank and responds to its normal fire key.
     const pickupId = await page.evaluate(({ tankType, frame }) => {
@@ -141,27 +153,29 @@ async function usePowerUp(page, item) {
         const rt = window.cr_getC2Runtime();
         return !rt.getObjectByUID(pickupId) && rt.types_by_index[tankType].instances[0]?.cur_animation.name === name;
     }, { ...item, pickupId }, { timeout: 12000 });
+    if (onEquipped) await onEquipped(item.name);
     const existing = await page.evaluate(type => window.cr_getC2Runtime().types_by_index[type].instances
         .map(instance => instance.uid), item.projectile);
     for (let attempt = 0; attempt < 5; attempt++) {
         await page.keyboard.press(item.key, { delay: 90 });
         try {
-            await page.waitForFunction(({ type, existing }) => window.cr_getC2Runtime().types_by_index[type]
-                .instances.some(instance => !existing.includes(instance.uid)),
+            const shot = await page.waitForFunction(({ type, existing }) => window.cr_getC2Runtime().types_by_index[type]
+                .instances.find(instance => !existing.includes(instance.uid))?.uid,
                 { type: item.projectile, existing }, { timeout: 1300 });
             console.log("Picked up and activated through keyboard:", item.name);
-            return;
+            return { weapon: item.name, pickupId, equipped: true, key: item.key, projectileUid: await shot.jsonValue() };
         } catch (error) {
             if (error.name !== "TimeoutError" || attempt === 4) throw error;
         }
     }
 }
 
-async function playLocalMode(page, count) {
+async function enterLocalMode(page, count, origin = site, { onMenu, onReady } = {}) {
     const match = count + " Player";
     const controls = match + " Control";
-    await page.goto(site, { waitUntil: "domcontentloaded" });
+    await page.goto(origin, { waitUntil: "domcontentloaded" });
     await waitForLayout(page, ["Menu"], 60000);
+    if (onMenu) await onMenu();
     const buttonPoint = await page.evaluate(label => {
         const rt = window.cr_getC2Runtime();
         const inst = rt.types_by_index.flatMap(type => type.instances)
@@ -196,6 +210,7 @@ async function playLocalMode(page, count) {
         }, count);
         const keys = { 17: "Control", 46: "Delete", 77: "m", 81: "q", 89: "y", 96: "Numpad0" };
         console.log("Ready bindings:", bindings);
+        if (onReady) await onReady(bindings);
         for (const code of bindings) {
             assert.ok(keys[code], "unrecognised default fire binding " + code);
             if (code === 96) {
@@ -217,6 +232,10 @@ async function playLocalMode(page, count) {
         await waitForLayout(page, [match]);
     }
     await page.waitForFunction(() => window.cr_getC2Runtime().types_by_index[0].instances.length > 0);
+}
+
+async function playLocalMode(page, count) {
+    await enterLocalMode(page, count);
     if (count === 1) {
         // Observe game state without creating entities or bypassing the normal controls.
         await page.evaluate(() => {
@@ -242,10 +261,36 @@ async function playLocalMode(page, count) {
         await usePowerUp(page, { name: "Mines", frame: 5, tankType: 0, key: "m", projectile: 48 });
         await usePowerUp(page, { name: "HomingMissile", frame: 3, tankType: 9, key: "q", projectile: 54 });
     }
-    console.log("Reached local match via menu and controls:", match);
+    console.log("Reached local match via menu and controls:", count + " Player");
 }
 
-checkProductionFiles();
+async function checkMenu(page) {
+    const title = "Tank Trouble 2 - Play Online";
+    assert.equal(await page.title(), title);
+    assert.equal(await page.locator('meta[name="author"]').getAttribute("content"), "𝒍𝒊𝒍𝒚");
+    assert.equal(await page.locator('meta[property="og:title"]').getAttribute("content"), title);
+    const ld = JSON.parse(await page.locator('script[type="application/ld+json"]').textContent());
+    assert.equal(ld.author.name, "𝒍𝒊𝒍𝒚");
+    assert.equal(await page.locator("article[hidden]").isVisible(), false);
+    assert.equal(await page.locator("#c2canvas").isVisible(), true);
+    const services = await page.evaluate(() => ({
+        analytics: typeof window.ga,
+        firebase: typeof window.Firebase?.prototype?.on,
+        multiplayer: typeof window.C2Multiplayer,
+        googlePlay: typeof window.googlePlayLoadCallback
+    }));
+    assert.deepEqual(services, {
+        analytics: "undefined", firebase: "function", multiplayer: "function", googlePlay: "function"
+    });
+    await page.waitForFunction(() => typeof window.gapi?.config?.get === "function",
+        undefined, { timeout: 45000 });
+    const reportingOptions = ["csi/rate", "gen204logger/rate", "report/rate",
+        "debug/reportExceptionRate", "signInDeprecation/rate"];
+    const rates = await page.evaluate(options => options.map(key => window.gapi.config.get(key)), reportingOptions);
+    assert.deepEqual(rates, reportingOptions.map(() => 0));
+    console.log("Google Play client loaded; effective reporting rates:", rates.join(", "));
+    return Object.fromEntries(reportingOptions.map((key, i) => [key, rates[i]]));
+}
 
 async function play() {
     const browser = await chromium.launch({
@@ -285,32 +330,9 @@ async function play() {
         await page.goto(site, { waitUntil: "domcontentloaded" });
         await page.waitForFunction(() => window.cr_getC2Runtime?.()?.running_layout?.name === "Menu",
             undefined, { timeout: 60000 });
-        const title = "Tank Trouble 2 - Play Online";
-        assert.equal(await page.title(), title);
-        assert.equal(await page.locator('meta[name="author"]').getAttribute("content"), "𝒍𝒊𝒍𝒚");
-        assert.equal(await page.locator('meta[property="og:title"]').getAttribute("content"), title);
-        const ld = JSON.parse(await page.locator('script[type="application/ld+json"]').textContent());
-        assert.equal(ld.author.name, "𝒍𝒊𝒍𝒚");
-        assert.equal(await page.locator("article[hidden]").isVisible(), false);
-        assert.equal(await page.locator("#c2canvas").isVisible(), true);
-        const services = await page.evaluate(() => ({
-            analytics: typeof window.ga,
-            firebase: typeof window.Firebase?.prototype?.on,
-            multiplayer: typeof window.C2Multiplayer,
-            googlePlay: typeof window.googlePlayLoadCallback
-        }));
-        assert.deepEqual(services, {
-            analytics: "undefined", firebase: "function", multiplayer: "function", googlePlay: "function"
-        });
+        await checkMenu(page);
         assert.equal(requestedAPI, true);
-        await page.waitForFunction(() => typeof window.gapi?.config?.get === "function",
-            undefined, { timeout: 45000 });
         assert.equal(requestedGooglePlay, true);
-        const reportingOptions = ["csi/rate", "gen204logger/rate", "report/rate",
-            "debug/reportExceptionRate", "signInDeprecation/rate"];
-        const rates = await page.evaluate(options => options.map(key => window.gapi.config.get(key)), reportingOptions);
-        assert.deepEqual(rates, reportingOptions.map(() => 0));
-        console.log("Google Play client loaded; effective reporting rates:", rates.join(", "));
         try {
             for (const count of [1, 2, 3, 4]) await playLocalMode(page, count);
         } catch (error) {
@@ -331,7 +353,12 @@ async function play() {
         await browser.close();
     }
 }
-play().catch(error => {
-    console.error(error);
-    process.exitCode = 1;
-});
+module.exports = { auditNetwork, checkMenu, checkProductionFiles, enterLocalMode, usePowerUp, api, googlePlayLoader };
+
+if (require.main === module) {
+    checkProductionFiles();
+    play().catch(error => {
+        console.error(error);
+        process.exitCode = 1;
+    });
+}
