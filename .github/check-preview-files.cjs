@@ -74,9 +74,13 @@ async function checkPreviewFiles() {
             const bytes = Buffer.from(await response.arrayBuffer());
             evidence.status = response.status;
             evidence.host = new URL(response.url).host;
+            evidence.cloudflareRay = response.headers.get('cf-ray');
             const mime = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
             evidence.mime = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(mime) ? mime : 'invalid';
             evidence.sha256 = sha256(bytes);
+            if (response.status !== status && evidence.mime === 'text/html') {
+                evidence.errorTitle = bytes.toString('utf8', 0, 4096).match(/<title>([^<]{1,120})<\/title>/i)?.[1];
+            }
             if (version) {
                 const commit = JSON.parse(bytes).commit;
                 evidence.liveCommit = /^[0-9a-f]{40}$/.test(commit) ? commit : 'invalid';

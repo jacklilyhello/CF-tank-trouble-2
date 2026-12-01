@@ -18,6 +18,7 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.pull_request.head.repo.full_name == github.repository &&
+      !contains(github.event.pull_request.body, 'Browser Run: Script Studio') &&
       contains(github.event.pull_request.body, 'Preview URL: https://'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
