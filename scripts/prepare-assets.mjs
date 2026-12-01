@@ -55,6 +55,10 @@ for (const file of files) {
 // Serve both original HTML paths directly, including the directory-style start URL.
 writeFileSync(join(output, "_redirects"), "/ /index.html 200\n");
 writeFileSync(join(output, "_headers"), [
+  "/",
+  "  Cache-Control: public, no-transform, max-age=0",
+  "/*.html",
+  "  Cache-Control: public, no-transform, max-age=0",
   "/appmanifest.json",
   "  Content-Type: application/manifest+json",
   "/offline.appcache",

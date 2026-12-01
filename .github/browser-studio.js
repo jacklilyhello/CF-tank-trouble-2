@@ -92,9 +92,9 @@ async ({ page, browser }) => {
             windowsVirtualKeyCode: code, nativeVirtualKeyCode: code, location: keypad ? 3 : 0, isKeypad: keypad });
     }
     async function press(codes, duration) {
-        for (const code of codes) await key(code, true);
+        await Promise.all(codes.map(code => key(code, true)));
         await page.waitForTimeout(duration);
-        for (const code of codes) await key(code, false);
+        await Promise.all(codes.map(code => key(code, false)));
     }
     async function enter(count) {
         const match = count + ' Player';
@@ -126,27 +126,54 @@ async ({ page, browser }) => {
         });
         check(out.map.populated > 0, 'No occupied maze tiles');
     }
+    async function watchProjectiles(typeIndex, fireKeys) {
+        await page.evaluate(({ typeIndex, fireKeys }) => {
+            const rt = window.cr_getC2Runtime(), type = rt.types_by_index[typeIndex];
+            const minimumUid = fireKeys.map(() => null);
+            const shots = window.studioShots = fireKeys.map(() => null);
+            function keydown(event) {
+                const index = fireKeys.indexOf(event.keyCode);
+                if (event.isTrusted && index >= 0 && minimumUid[index] === null) minimumUid[index] = rt.next_uid;
+            }
+            function observe(instance, source) {
+                if (instance.type !== type) return;
+                // Default rounds carry their original player number. Each special-weapon
+                // scene has one equipped tank and sends only that player's fire key.
+                const owner = typeIndex === 49 ? instance.instance_vars[1] : null;
+                const index = typeIndex === 49 ? owner - 1 : 0;
+                if (minimumUid[index] == null || instance.uid < minimumUid[index] || shots[index]) return;
+                shots[index] = { uid: instance.uid, owner, x: instance.x, y: instance.y, source };
+            }
+            // The original runtime calls tick2 after the event sheet. The destruction
+            // callback can still read an instance born and removed within a single tick.
+            const listener = { tick2() {
+                for (const instance of type.instances) observe(instance, 'tick2');
+                for (const instance of rt.createRow) observe(instance, 'tick2-pending');
+            } };
+            const onDestroy = instance => observe(instance, 'destroy');
+            window.addEventListener('keydown', keydown, true);
+            rt.tick2Me(listener);
+            rt.addDestroyCallback(onDestroy);
+            window.studioStopWatch = () => {
+                window.removeEventListener('keydown', keydown, true);
+                rt.untick2Me(listener);
+                rt.removeDestroyCallback(onDestroy);
+            };
+        }, { typeIndex, fireKeys });
+    }
     async function drive(count) {
         await page.evaluate(n => {
-            const rt = window.cr_getC2Runtime(), bullets = rt.types_by_index[49];
+            const rt = window.cr_getC2Runtime();
             const observed = window.studioPlayers = [0, 9, 10, 11].slice(0, n).map(type => {
                 const t = rt.types_by_index[type].instances[0];
                 return { uid: t.uid, x: t.x, y: t.y, angle: t.angle, moved: 0, turned: 0, bullet: null };
             });
-            const seen = new Set(bullets.instances.map(b => b.uid));
-            window.studioFiring = false;
             function frame() {
                 for (const player of observed) {
                     const t = rt.getObjectByUID(player.uid); if (!t) continue;
                     player.moved = Math.max(player.moved, Math.hypot(t.x - player.x, t.y - player.y));
                     const delta = t.angle - player.angle;
                     player.turned = Math.max(player.turned, Math.abs(Math.atan2(Math.sin(delta), Math.cos(delta))));
-                }
-                for (const b of bullets.instances) {
-                    if (seen.has(b.uid)) continue;
-                    seen.add(b.uid);
-                    const owner = b.instance_vars[1], p = observed[owner-1];
-                    if (window.studioFiring && p && !p.bullet) p.bullet = { uid: b.uid, owner, x: b.x, y: b.y };
                 }
                 requestAnimationFrame(frame);
             }
@@ -158,13 +185,16 @@ async ({ page, browser }) => {
             if (out.players.every(p => p.moved > 1 && p.turned > .01)) break;
         }
         check(out.players.every(p => p.moved > 1 && p.turned > .01), 'Movement or steering missing');
-        await page.evaluate(() => { window.studioFiring = true; });
-        for (let i = 0; i < 14; i++) {
-            await press(out.bindings.filter((p, j) => !out.players[j].bullet).map(p => p.fire), 100);
-            await page.waitForTimeout(175);
-            out.players = await page.evaluate(() => window.studioPlayers);
+        await watchProjectiles(49, out.bindings.map(p => p.fire));
+        // Send native fire presses together while every player still has a live tank.
+        // The observer retains a shot even if it rebounds and vanishes before keyUp.
+        const deadline = Date.now() + 15000;
+        do {
+            await press(out.bindings.filter((p, j) => !out.players[j].bullet).map(p => p.fire), 90);
+            out.players = await page.evaluate(() => window.studioPlayers.map((p, i) => ({ ...p, bullet: window.studioShots[i] })));
             if (out.players.every(p => p.bullet)) break;
-        }
+            await page.waitForTimeout(150);
+        } while (Date.now() < deadline);
         check(out.players.every(p => p.bullet), 'Fresh owner-attributed bullet missing');
     }
     async function special(mine) {
@@ -182,15 +212,15 @@ async ({ page, browser }) => {
         }, { item, id });
         out.weapon.equipped = true;
         await snap('equipped');
-        const before = await page.evaluate(type => window.cr_getC2Runtime().types_by_index[type].instances.map(p => p.uid), item.type);
-        for (let i = 0; i < 5; i++) {
+        await watchProjectiles(item.type, [item.key.toUpperCase().charCodeAt(0)]);
+        const deadline = Date.now() + 15000;
+        do {
             await page.keyboard.press(item.key, { delay: 90 });
-            try {
-                const shot = await page.waitForFunction(({ type, before }) => window.cr_getC2Runtime().types_by_index[type].instances.find(p => !before.includes(p.uid))?.uid,
-                    { type: item.type, before }, { timeout: 1300 });
-                out.weapon.projectile = await shot.jsonValue(); break;
-            } catch (e) { if (i === 4) throw e; }
-        }
+            const shot = await page.evaluate(() => window.studioShots[0]);
+            if (shot) { out.weapon.projectile = shot.uid; out.weapon.observation = shot.source; break; }
+            await page.waitForTimeout(180);
+        } while (Date.now() < deadline);
+        check(Number.isInteger(out.weapon.projectile), 'Fresh equipped weapon projectile missing');
     }
     try {
         const res = await page.goto(TARGET, { waitUntil: 'domcontentloaded', timeout: 20000 });
@@ -227,6 +257,7 @@ async ({ page, browser }) => {
     try { await snap(out.passed ? SCENE : 'failure'); } catch (e) { out.passed = false; out.screenshotError = clean(e.message); }
     out.externalHosts = [...new Set(out.http.map(r => new URL(r.path).host).filter(x => x !== host))].sort();
     out.finished = new Date().toISOString();
+    await page.evaluate(() => window.studioStopWatch?.()).catch(() => {});
     await context.close();
     return out;
 }

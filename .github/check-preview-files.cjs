@@ -78,6 +78,7 @@ async function checkPreviewFiles() {
         else Object.assign(evidence, { expectedMime: expectedType.source, expectedHash });
         try {
             const response = await fetch(new URL(pathname, site), {
+                headers: extension === 'html' ? { Accept: 'text/html,application/xhtml+xml' } : undefined,
                 redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(30000),
             });
             const bytes = Buffer.from(await response.arrayBuffer());
