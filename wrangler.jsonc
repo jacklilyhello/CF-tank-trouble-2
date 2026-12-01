@@ -1,7 +1,7 @@
 {
   "name": "tank-trouble-2-game",
   "compatibility_date": "2026-06-01",
-  "workers_dev": false,
+  "workers_dev": true,
   "preview_urls": true,
   "previews": {},
   "assets": {

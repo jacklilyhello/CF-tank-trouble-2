@@ -4,13 +4,20 @@ const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 
+function targetKind(host) {
+    if (host === 'tank-trouble-2-game.lilyya.workers.dev') return 'Worker development URL';
+    if (host === 'game6.lily.lat') return 'custom domain';
+    if (/^[a-z0-9-]+-tank-trouble-2-game\.lilyya\.workers\.dev$/.test(host)) return 'Worker preview';
+}
+
 function readPreviewTarget(event) {
     const line = event.pull_request?.body?.match(/^Preview URL: (https:\/\/\S+)[ \t]*\r?$/m);
     const address = event.inputs?.preview_url ?? line?.[1];
-    assert.ok(typeof address === 'string' &&
-        /^https:\/\/[a-z0-9-]+-tank-trouble-2-game\.lilyya\.workers\.dev\/?$/.test(address),
-        'Supply an HTTPS root URL for the tank-trouble-2-game preview on the target account.');
-    return new URL(address);
+    assert.ok(typeof address === 'string' && /^https:\/\/[a-z0-9.-]+\/?$/.test(address),
+        'Supply an HTTPS root URL.');
+    const site = new URL(address);
+    assert.ok(targetKind(site.host), 'Supply an authorized tank-trouble-2-game host.');
+    return site;
 }
 
 function gameFiles() {
@@ -20,8 +27,9 @@ function gameFiles() {
     for (const name of fs.readdirSync('fonts').filter(name => /\.(?:css|woff2?)$/.test(name))) {
         files.add('fonts/' + name);
     }
-    files.add('sw.js');
-    files.add('offline.appcache');
+    for (const file of ['index.html', 'data.js', 'js/c2runtime.js', 'js/main.js',
+        'js/eb14e23ad0e87289c77974272595d71e7b61790f.js', 'images/tilemap.png',
+        'appmanifest.json', 'sw.js', 'offline.appcache']) files.add(file);
     return [...files];
 }
 
@@ -50,7 +58,7 @@ async function checkPreviewFiles() {
     const summary = [
         '## Live static files',
         '',
-        `Preview host: \`${site.host}\`. PR #${pr.number}, commit \`${pr.head.sha}\`.`,
+        `${targetKind(site.host)}: \`${site.host}\`. PR #${pr.number}, commit \`${pr.head.sha}\`.`,
         '',
         '| Path | HTTP | MIME | Live SHA-256 | Check |',
         '| --- | ---: | --- | --- | --- |',
@@ -65,8 +73,9 @@ async function checkPreviewFiles() {
         const extension = version ? 'json' : path.extname(file).slice(1);
         const expectedType = contentTypes[extension];
         const expectedHash = version ? undefined : sha256(fs.readFileSync(file));
-        const evidence = { pathname, host: site.host, expectedStatus: status,
-            expectedMime: expectedType.source, expectedHash };
+        const evidence = { pathname, host: site.host, targetKind: targetKind(site.host), expectedStatus: status };
+        if (status === 404) evidence.repository404Hash = expectedHash;
+        else Object.assign(evidence, { expectedMime: expectedType.source, expectedHash });
         try {
             const response = await fetch(new URL(pathname, site), {
                 redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(30000),
@@ -78,8 +87,19 @@ async function checkPreviewFiles() {
             const mime = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
             evidence.mime = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(mime) ? mime : 'invalid';
             evidence.sha256 = sha256(bytes);
-            if (response.status !== status && evidence.mime === 'text/html') {
+            if (response.status >= 400 && evidence.mime === 'text/html') {
                 evidence.errorTitle = bytes.toString('utf8', 0, 4096).match(/<title>([^<]{1,120})<\/title>/i)?.[1];
+            }
+            if (status === 404) {
+                const repositoryPage = evidence.sha256 === expectedHash;
+                // Both an unavailable Worker and a missing file can return HTTP 404.
+                // The unavailable Worker page was observed in Actions run 46683352904.
+                const platformPage = evidence.sha256 === '2000e6b28a1517ba1268e1649cd3163326ef839492edfdba31e8959830580976' ||
+                    /(?:nothing (?:is )?here yet|unknown worker|worker not found|error \d+.*cloudflare|cloudflare.*error \d+)/i.test(evidence.errorTitle || '');
+                evidence.notFoundBody = repositoryPage ? 'repository 404.html' :
+                    platformPage ? 'Cloudflare worker unavailable' : 'other response';
+                evidence.passed = evidence.host === site.host && response.status === 404 && !platformPage;
+                return evidence;
             }
             if (version) {
                 const commit = JSON.parse(bytes).commit;
@@ -100,7 +120,8 @@ async function checkPreviewFiles() {
         for (const row of rows) {
             console.log(JSON.stringify(row));
             if (!row.passed) failures++;
-            summary.push(`| \`${row.pathname}\` | ${row.status ?? '—'} | \`${row.mime ?? '—'}\` | \`${row.sha256 ?? '—'}\` | ${row.passed ? 'Pass' : 'Fail'} |`);
+            const label = [row.passed ? 'Pass' : 'Fail', row.notFoundBody].filter(Boolean).join(' · ');
+            summary.push(`| \`${row.pathname}\` | ${row.status ?? '—'} | \`${row.mime ?? '—'}\` | \`${row.sha256 ?? '—'}\` | ${label} |`);
         }
     }
     summary.push('', `${checks.length - failures} of ${checks.length} checks passed. The job log includes source hashes and observed version SHAs.`);
