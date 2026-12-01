@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="en" manifest="offline.appcache">
+<head>
+    <meta charset="utf-8">
+    <meta http-equiv="X-UA-Compatible" content="IE=edge,chrome=1">
+    <meta
+        name="viewport"
+        content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, minimal-ui"
+    >
+    <title>Tank Trouble 2 - Play Online</title>
+    <meta name="author" content="𝒍𝒊𝒍𝒚">
+    <meta
+        name="description"
+        content="Play Tank Trouble 2 in your browser. Pick a local mode, drive through the maze and use bouncing shots and power-ups."
+    >
+    <link rel="author" href="https://www.lily.lat/">
+
+    <meta property="og:type" content="website">
+    <meta property="og:title" content="Tank Trouble 2 - Play Online">
+    <meta property="og:site_name" content="Tank Trouble 2">
+    <meta
+        property="og:description"
+        content="Pick a tank, share a keyboard and face your opponents in a maze of ricocheting shots."
+    >
+    <meta
+        property="og:image"
+        content="https://raw.githubusercontent.com/jacklilyhello/CF-tank-trouble-2/main/tank-trouble-2-cover.webp"
+    >
+    <meta property="og:image:alt" content="Tank Trouble 2 game cover">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="Tank Trouble 2 - Play Online">
+    <meta
+        name="twitter:description"
+        content="Play a local match with up to four players. Check the controls, collect a power-up and watch the walls."
+    >
+    <meta
+        name="twitter:image"
+        content="https://raw.githubusercontent.com/jacklilyhello/CF-tank-trouble-2/main/tank-trouble-2-cover.webp"
+    >
+    <meta name="twitter:image:alt" content="Tank Trouble 2 game cover">
+    <meta name="twitter:label1" content="Author">
+    <meta name="twitter:data1" content="𝒍𝒊𝒍𝒚">
+
+    <script type="application/ld+json">
+    {
+        "@context": "https://schema.org",
+        "@type": "WebPage",
+        "name": "Tank Trouble 2 - Play Online",
+        "inLanguage": "en",
+        "author": {
+            "@type": "Person",
+            "name": "𝒍𝒊𝒍𝒚",
+            "url": "https://www.lily.lat/"
+        },
+        "mainEntity": {
+            "@type": "VideoGame",
+            "name": "Tank Trouble 2",
+            "gamePlatform": "Web browser",
+            "softwareVersion": "10.9",
+            "applicationCategory": "Game",
+            "genre": "Arcade",
+            "playMode": [
+                "https://schema.org/SinglePlayer",
+                "https://schema.org/MultiPlayer"
+            ],
+            "numberOfPlayers": {
+                "@type": "QuantitativeValue",
+                "minValue": 1,
+                "maxValue": 4
+            },
+            "image": "tank-trouble-2-cover.webp"
+        }
+    }
+    </script>
+
+    <link rel="manifest" href="appmanifest.json">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black">
+    <meta name="HandheldFriendly" content="true">
+    <meta name="mobile-web-app-capable" content="yes">
+    <link
+        rel="apple-touch-icon"
+        sizes="256x256"
+        href="icon-256.png"
+    >
+    <link
+        rel="icon"
+        type="image/png"
+        sizes="32x32"
+        href="icon-32.png"
+    >
+    <link
+        rel="shortcut icon"
+        type="image/png"
+        sizes="256x256"
+        href="icon-256.png"
+    >
+    <link rel="stylesheet" href="css/animate.min.css">
+    <script
+        src="https://challenges.cloudflare.com/turnstile/v0/api.js"
+        async
+        defer
+    ></script>
+
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+        }
+
+        html,
+        body {
+            background: #000;
+            color: #fff;
+            overflow: hidden;
+            touch-action: none;
+            -ms-touch-action: none;
+        }
+
+        canvas {
+            touch-action: none;
+            -ms-touch-action: none;
+        }
+
+        [hidden] {
+            display: none !important;
+        }
+    </style>
+</head>
+<body>
+    <div id="c2canvasdiv">
+        <canvas
+            id="c2canvas"
+            width="965"
+            height="644"
+            aria-label="Tank Trouble 2 game"
+        >
+            <p>
+                Your browser needs HTML5 canvas support to run Tank Trouble 2.
+                Open this page in a browser with canvas enabled.
+            </p>
+        </canvas>
+    </div>
+
+    <script src="js/eb14e23ad0e87289c77974272595d71e7b61790f.js"></script>
+    <script src="js/c2runtime.js"></script>
+    <script src="js/main.js"></script>
+
+    <article hidden class="seo-generated-content" aria-labelledby="game-guide">
+        <header>
+            <h1 id="game-guide">Welcome to Tank Trouble 2</h1>
+            <p>
+                Drive a tank through a maze and use the walls to bounce shots
+                toward your opponents. Choose a player count in the main menu
+                to open the control layout for that mode.
+            </p>
+        </header>
+
+        <section aria-labelledby="overview">
+            <h2 id="overview">Game Overview</h2>
+            <p>
+                A corridor can carry a shot straight through an intersection.
+                A corner can send the same shot back toward the tank that fired
+                it. Leave yourself enough room to move after each shot.
+            </p>
+            <p>
+                Power-ups change what your tank can fire. A mine lets you leave
+                something behind, while a missile gives you another way to
+                threaten an opponent further down the maze.
+            </p>
+        </section>
+
+        <section aria-labelledby="how-to-play">
+            <h2 id="how-to-play">How to Play</h2>
+            <ol>
+                <li>
+                    Choose a local mode for one, two, three or four players
+                    on the main menu.
+                </li>
+                <li>
+                    On the control screen, find the movement and fire keys
+                    for your tank. Check each player's controls when sharing
+                    a keyboard.
+                </li>
+                <li>
+                    Enter the arena, turn toward an open corridor and drive
+                    forward. Reverse when there is too little room to turn.
+                </li>
+                <li>
+                    Fire into an open lane or line up a rebound off a wall.
+                    Watch the returning shot before moving into its path.
+                </li>
+                <li>
+                    Drive over a power-up to collect it. Use the fire control
+                    to try the selected weapon.
+                </li>
+            </ol>
+        </section>
+
+        <section aria-labelledby="controls">
+            <h2 id="controls">Controls</h2>
+            <p>
+                Forward and reverse move along the tank's heading. Left and
+                right turn the tank. The setup screen shows the current keys
+                for the selected mode.
+            </p>
+            <table>
+                <caption>Keyboard layouts shown on the control screens</caption>
+                <thead>
+                    <tr>
+                        <th scope="col">Layout</th>
+                        <th scope="col">Forward and reverse</th>
+                        <th scope="col">Turn left and right</th>
+                        <th scope="col">Fire</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <th scope="row">Arrow keys</th>
+                        <td>Up and Down</td>
+                        <td>Left and Right</td>
+                        <td>M in the one-, two- and three-player layouts</td>
+                    </tr>
+                    <tr>
+                        <th scope="row">Arrow keys in four-player mode</th>
+                        <td>Up and Down</td>
+                        <td>Left and Right</td>
+                        <td>Delete</td>
+                    </tr>
+                    <tr>
+                        <th scope="row">Left letter keys</th>
+                        <td>E and D</td>
+                        <td>S and F</td>
+                        <td>Q</td>
+                    </tr>
+                    <tr>
+                        <th scope="row">Numeric keypad</th>
+                        <td>8 and 5</td>
+                        <td>4 and 6</td>
+                        <td>0</td>
+                    </tr>
+                    <tr>
+                        <th scope="row">Right letter keys</th>
+                        <td>I and K</td>
+                        <td>J and L</td>
+                        <td>Y</td>
+                    </tr>
+                </tbody>
+            </table>
+            <p>
+                If a player changes a binding, use the keys displayed by the
+                game. Pick separate fire keys before starting a shared match.
+            </p>
+        </section>
+
+        <section aria-labelledby="weapons">
+            <h2 id="weapons">Using Power-ups</h2>
+            <p>
+                Drive over a pickup when the corridor is clear. Check which
+                weapon you have before taking your next shot.
+            </p>
+            <ul>
+                <li>
+                    A mine stays where you place it. Remember its position
+                    when you circle back through the same passage.
+                </li>
+                <li>
+                    A homing missile can keep moving after you fire. Watch
+                    its route while keeping your tank away from other shots.
+                </li>
+                <li>
+                    For a death ray, line up the shot before pressing fire.
+                </li>
+            </ul>
+        </section>
+
+        <section aria-labelledby="tips">
+            <h2 id="tips">Tips and Tricks for Success</h2>
+            <dl>
+                <dt>Plan a way out</dt>
+                <dd>
+                    Before firing from a dead end, find a space where you can
+                    move clear of the rebound.
+                </dd>
+                <dt>Use the corners</dt>
+                <dd>
+                    An angled shot can reach a corridor you cannot drive into
+                    safely. Watch the first bounce to see where it will go.
+                </dd>
+                <dt>Cross with care</dt>
+                <dd>
+                    Pause at an intersection long enough to see whether a
+                    projectile is already travelling down the other corridor.
+                </dd>
+                <dt>Make room for power-ups</dt>
+                <dd>
+                    Leave the pickup square after collecting an item. With
+                    space around the tank you can choose when to use it.
+                </dd>
+                <dt>Watch your own shots</dt>
+                <dd>
+                    A bounce can bring a shot back to the wall behind you.
+                    Move off its line before firing again.
+                </dd>
+            </dl>
+        </section>
+
+        <section aria-labelledby="starting">
+            <h2 id="starting">Getting Started</h2>
+            <p>
+                For a first match, select a smaller player count and practise
+                turning, reversing and firing in an open lane. Then try the
+                same shot with a wall at an angle.
+            </p>
+            <p>
+                For a shared-keyboard match, give each player room for both
+                movement and firing. Use the control screen to choose another
+                key if two hands need the same part of the keyboard.
+            </p>
+        </section>
+    </article>
+</body>
+</html>
