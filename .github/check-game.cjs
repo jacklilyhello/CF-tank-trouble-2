@@ -44,13 +44,162 @@ for (const effect of project[7]) {
 }
 console.log("Checked profile text, manifest, game audio and offline cache entries.");
 
+const path = require("node:path");
+const { execFileSync } = require("node:child_process");
+const networkMarkers = /google-analytics\.com|googletagmanager\.com|googlesyndication\.com|doubleclick\.net|api\.ipify\.org|freegeoip\.net|gamemonetize\.com|t\.poki\.io|UA-75350337-3|GoogleAnalyticsObject|\breportStats\b|\/(?:Traffic|Hosts|Referrers)\//i;
+
+function checkProductionFiles() {
+    const tracked = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8" }).split("\0");
+    for (const filename of tracked) {
+        if (filename.startsWith(".github/") || !/\.(js|css|html|json|appcache)$/.test(filename)) continue;
+        const source = fs.readFileSync(filename, "utf8");
+        assert.doesNotMatch(source, networkMarkers, filename);
+    }
+    for (const filename of ["fonts/lato.css", "fonts/source-sans-pro.css"]) {
+        const css = fs.readFileSync(filename, "utf8");
+        for (const [, url] of css.matchAll(/url\(([^)]+)\)/g)) {
+            assert.match(url, /^[\w.-]+\.woff2$/);
+            assert.equal(fs.readFileSync(path.join("fonts", url)).subarray(0, 4).toString(), "wOF2");
+        }
+    }
+    const libraries = fs.readFileSync("js/eb14e23ad0e87289c77974272595d71e7b61790f.js", "utf8");
+    assert.deepEqual([...libraries.matchAll(/"((?:stun|turn|turns):[^"]+)"/g)].map(m => m[1]),
+        ["", "1", "2", "3", "4"].map(id => "stun:stun" + id + ".l.google.com:19302"));
+    assert.ok(leaves.includes("https://fiery-heat-3296.firebaseio.com/"));
+    assert.ok(libraries.includes("auth.firebase.com"));
+    assert.ok(leaves.includes("wss://multiplayer.scirra.com"));
+    assert.ok(fs.readFileSync("js/c2runtime.js", "utf8")
+        .includes("https://apis.google.com/js/client.js?onload=googlePlayLoadCallback"));
+    const servers = JSON.parse(fs.readFileSync("multiplayer-servers.json", "utf8"));
+    assert.deepEqual(servers.server_list.map(s => s.url), ["wss://multiplayer.scirra.com"]);
+}
+
+function allowedService(host) {
+    return ["challenges.cloudflare.com", "apis.google.com", "accounts.google.com",
+        "www.googleapis.com", "content.googleapis.com", "games.googleapis.com",
+        "fiery-heat-3296.firebaseio.com", "auth.firebase.com", "multiplayer.scirra.com"].includes(host) ||
+        /^s-[a-z0-9-]+\.firebaseio\.com$/.test(host);
+}
+
+function auditNetwork(page) {
+    const hosts = new Set();
+    const unexpected = new Set();
+    const sockets = new Set();
+    let reportedTraffic = false;
+    function record(address, socket) {
+        const u = new URL(address);
+        if (u.hostname === "127.0.0.1" || !["http:", "https:", "ws:", "wss:"].includes(u.protocol)) return;
+        hosts.add(u.hostname);
+        if (socket) sockets.add(u.hostname);
+        if (!allowedService(u.hostname) || networkMarkers.test(address)) unexpected.add(u.origin);
+    }
+    function auditPayload(data) {
+        if (typeof data !== "string") return;
+        if (/\/(?:Traffic|Hosts|Referrers)\//.test(data) || /"a"\s*:\s*"s"[,}]/.test(data)) reportedTraffic = true;
+    }
+    page.context().on("request", request => {
+        record(request.url(), false);
+        if (request.method() === "POST" && new URL(request.url()).hostname.endsWith("firebaseio.com")) {
+            auditPayload(request.postData());
+        }
+    });
+    page.on("websocket", socket => {
+        record(socket.url(), true);
+        socket.on("framesent", frame => auditPayload(frame.payload));
+    });
+    return () => {
+        console.log("Observed external hosts:", [...hosts].sort().join(", ") || "(none)");
+        console.log("Observed WebSocket hosts:", [...sockets].sort().join(", ") || "(none)");
+        assert.deepEqual([...unexpected], []);
+        assert.equal(reportedTraffic, false);
+    };
+}
+
+async function waitForLayout(page, names, timeout = 30000) {
+    await page.waitForFunction(choices => choices.includes(window.cr_getC2Runtime?.()?.running_layout?.name),
+        names, { timeout });
+}
+
+async function playLocalMode(page, count) {
+    const match = count + " Player";
+    const controls = match + " Control";
+    await page.goto(site, { waitUntil: "domcontentloaded" });
+    await waitForLayout(page, ["Menu"], 60000);
+    const buttonPoint = await page.evaluate(label => {
+        const rt = window.cr_getC2Runtime();
+        const inst = rt.types_by_index.flatMap(type => type.instances)
+            .find(i => i.text === label && i.layer?.name === "Main");
+        if (!inst) throw new Error("Could not locate menu option " + label);
+        inst.update_bbox();
+        const x = (inst.bbox.left + inst.bbox.right) / 2;
+        const y = (inst.bbox.top + inst.bbox.bottom) / 2;
+        const box = rt.canvas.getBoundingClientRect();
+        return {
+            x: box.left + inst.layer.layerToCanvas(x, y, true) / rt.devicePixelRatio,
+            y: box.top + inst.layer.layerToCanvas(x, y, false) / rt.devicePixelRatio
+        };
+    }, match);
+    for (let attempt = 0; attempt < 8; attempt++) {
+        await page.touchscreen.tap(buttonPoint.x, buttonPoint.y);
+        try {
+            await waitForLayout(page, [controls, match], 1200);
+            break;
+        } catch (error) {
+            if (error.name !== "TimeoutError" || attempt === 7) throw error;
+        }
+    }
+    const layout = await page.evaluate(() => window.cr_getC2Runtime().running_layout.name);
+    if (layout === controls) {
+        const bindings = await page.evaluate(players => {
+            const rt = window.cr_getC2Runtime();
+            return Array.from({ length: players }, (_, i) => {
+                const variable = rt.all_global_vars.find(v => v.name === "P" + (i + 1) + "Fire_");
+                return variable.getValue();
+            });
+        }, count);
+        const keys = { 17: "Control", 46: "Delete", 77: "m", 81: "q", 89: "y", 96: "Numpad0" };
+        console.log("Ready bindings:", bindings);
+        for (const code of bindings) {
+            assert.ok(keys[code], "unrecognised default fire binding " + code);
+            await page.keyboard.press(keys[code], { delay: 80 });
+        }
+        await waitForLayout(page, [match]);
+    }
+    await page.waitForFunction(() => window.cr_getC2Runtime().types_by_index[0].instances.length > 0);
+    if (count === 1) {
+        // Observe game state without creating entities or bypassing the normal controls.
+        await page.evaluate(() => {
+            window.shotsDuringCheck = false;
+            const detectShot = () => {
+                const rt = window.cr_getC2Runtime();
+                if ([49, 50, 55].some(i => rt.types_by_index[i].instances.length)) {
+                    window.shotsDuringCheck = true;
+                } else {
+                    requestAnimationFrame(detectShot);
+                }
+            };
+            requestAnimationFrame(detectShot);
+        });
+        const deadline = Date.now() + 18000;
+        while (Date.now() < deadline && !await page.evaluate(() => window.shotsDuringCheck)) {
+            await page.keyboard.press("m", { delay: 90 });
+            await page.waitForTimeout(200);
+        }
+        assert.equal(await page.evaluate(() => window.shotsDuringCheck), true, "normal fire control must create a projectile");
+    }
+    console.log("Reached local match via menu and controls:", match);
+}
+
+checkProductionFiles();
+
 async function play() {
     const browser = await chromium.launch({
         executablePath: process.env.CHROME_BIN,
         args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
     });
     try {
-        const page = await browser.newPage({ viewport: { width: 965, height: 644 } });
+        const page = await browser.newPage({ viewport: { width: 965, height: 644 }, hasTouch: true });
+        const reportNetwork = auditNetwork(page);
         const errors = [];
         const missing = [];
         let requestedAPI = false;
@@ -87,7 +236,24 @@ async function play() {
         assert.equal(ld.author.name, "𝒍𝒊𝒍𝒚");
         assert.equal(await page.locator("article[hidden]").isVisible(), false);
         assert.equal(await page.locator("#c2canvas").isVisible(), true);
+        const services = await page.evaluate(() => ({
+            analytics: typeof window.ga,
+            firebase: typeof window.Firebase?.prototype?.on,
+            multiplayer: typeof window.C2Multiplayer,
+            googlePlay: typeof window.googlePlayLoadCallback
+        }));
+        assert.deepEqual(services, {
+            analytics: "undefined", firebase: "function", multiplayer: "function", googlePlay: "function"
+        });
         assert.equal(requestedAPI, true);
+        try {
+            for (const count of [1, 2, 3, 4]) await playLocalMode(page, count);
+        } catch (error) {
+            console.log("Last layout", await page.evaluate(() => window.cr_getC2Runtime?.()?.running_layout?.name), "page errors", errors, "missing", missing);
+            throw error;
+        } finally {
+            reportNetwork();
+        }
         assert.deepEqual(errors, []);
         assert.deepEqual(missing, []);
         console.log("Chrome started the Menu layout. Turnstile SDK request observed. HTTP status", apiStatus ?? "not received yet");
