@@ -3,7 +3,7 @@ const { readPreviewTarget, gameFiles, contentTypes, sha256 } = require('./check-
 const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright-core');
-const { auditNetwork, checkMenu, checkProductionFiles, enterLocalMode, usePowerUp, api, googlePlayLoader } = require('./check-game.cjs');
+const { auditNetwork, checkMenu, enterLocalMode, usePowerUp, api, googlePlayLoader } = require('./preview-game.cjs');
 
 const event = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
 const site = readPreviewTarget(event);
@@ -275,7 +275,6 @@ async function suite(browser) {
 }
 async function run() {
     assert.equal(process.env.GITHUB_ACTIONS, 'true', 'This runner is for GitHub Actions');
-    checkProductionFiles();
     const account = process.env.CLOUDFLARE_ACCOUNT_ID;
     assert.match(account || '', /^[0-9a-f]{32}$/i, 'Missing Cloudflare account ID');
     assert.ok(process.env.CLOUDFLARE_BROWSER_API_TOKEN, 'Missing Cloudflare browser token');
