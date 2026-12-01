@@ -161,7 +161,21 @@ async function playLocalMode(page, count) {
         console.log("Ready bindings:", bindings);
         for (const code of bindings) {
             assert.ok(keys[code], "unrecognised default fire binding " + code);
-            await page.keyboard.press(keys[code], { delay: 80 });
+            if (code === 96) {
+                // Chrome maps Numpad0 to Insert when the hosted keyboard has Num Lock off.
+                // Send the native VK_NUMPAD0 press and release expected by Construct 2.
+                const session = await page.context().newCDPSession(page);
+                const keypad = { key: "0", code: "Numpad0", windowsVirtualKeyCode: 96,
+                    nativeVirtualKeyCode: 96, location: 3, isKeypad: true };
+                try {
+                    await session.send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...keypad });
+                    await session.send("Input.dispatchKeyEvent", { type: "keyUp", ...keypad });
+                } finally {
+                    await session.detach();
+                }
+            } else {
+                await page.keyboard.press(keys[code], { delay: 80 });
+            }
         }
         await waitForLayout(page, [match]);
     }
@@ -249,7 +263,12 @@ async function play() {
         try {
             for (const count of [1, 2, 3, 4]) await playLocalMode(page, count);
         } catch (error) {
-            console.log("Last layout", await page.evaluate(() => window.cr_getC2Runtime?.()?.running_layout?.name), "page errors", errors, "missing", missing);
+            const last = await page.evaluate(() => {
+                const rt = window.cr_getC2Runtime?.();
+                return { layout: rt?.running_layout?.name, ready: rt?.all_global_vars
+                    .filter(v => /^KeyP[1-4]$/.test(v.name)).map(v => [v.name, v.getValue()]) };
+            });
+            console.log("Last game state", last, "page errors", errors, "missing", missing);
             throw error;
         } finally {
             reportNetwork();
