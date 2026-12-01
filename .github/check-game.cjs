@@ -5,6 +5,7 @@ const { chromium } = require("playwright-core");
 const site = "http://127.0.0.1:8173/";
 const profile = "https://www.lily.lat/";
 const api = "https://challenges.cloudflare.com/turnstile/v0/api.js";
+const googlePlayLoader = "https://apis.google.com/js/client.js?onload=googlePlayLoadCallback";
 const manifest = fs.readFileSync("appmanifest.json", "utf8");
 const list = JSON.parse(manifest);
 const html = fs.readFileSync("index.html", "utf8").trimEnd();
@@ -69,7 +70,7 @@ function checkProductionFiles() {
     assert.ok(libraries.includes("auth.firebase.com"));
     assert.ok(leaves.includes("wss://multiplayer.scirra.com"));
     assert.ok(fs.readFileSync("js/c2runtime.js", "utf8")
-        .includes("https://apis.google.com/js/client.js?onload=googlePlayLoadCallback"));
+        .includes(googlePlayLoader));
     const servers = JSON.parse(fs.readFileSync("multiplayer-servers.json", "utf8"));
     assert.deepEqual(servers.server_list.map(s => s.url), ["wss://multiplayer.scirra.com"]);
 }
@@ -91,7 +92,11 @@ function auditNetwork(page) {
         if (u.hostname === "127.0.0.1" || !["http:", "https:", "ws:", "wss:"].includes(u.protocol)) return;
         hosts.add(u.hostname);
         if (socket) sockets.add(u.hostname);
-        if (!allowedService(u.hostname) || networkMarkers.test(address)) unexpected.add(u.origin);
+        const googleReport = u.hostname === "csi.gstatic.com" ||
+            (u.hostname === "apis.google.com" && /\/(?:gen_204|js_error)(?:\/|$)/.test(u.pathname));
+        if (!allowedService(u.hostname) || networkMarkers.test(address) || googleReport) {
+            unexpected.add(u.origin + u.pathname);
+        }
     }
     function auditPayload(data) {
         if (typeof data !== "string") return;
@@ -217,9 +222,11 @@ async function play() {
         const errors = [];
         const missing = [];
         let requestedAPI = false;
+        let requestedGooglePlay = false;
         let apiStatus;
         page.on("request", request => {
             if (request.url() === api) requestedAPI = true;
+            if (request.url() === googlePlayLoader) requestedGooglePlay = true;
         });
         page.on("response", response => {
             if (response.url() === api) apiStatus = response.status();
@@ -260,6 +267,14 @@ async function play() {
             analytics: "undefined", firebase: "function", multiplayer: "function", googlePlay: "function"
         });
         assert.equal(requestedAPI, true);
+        await page.waitForFunction(() => typeof window.gapi?.config?.get === "function",
+            undefined, { timeout: 45000 });
+        assert.equal(requestedGooglePlay, true);
+        const reportingOptions = ["csi/rate", "gen204logger/rate", "report/rate",
+            "debug/reportExceptionRate", "signInDeprecation/rate"];
+        const rates = await page.evaluate(options => options.map(key => window.gapi.config.get(key)), reportingOptions);
+        assert.deepEqual(rates, reportingOptions.map(() => 0));
+        console.log("Google Play client loaded; effective reporting rates:", rates.join(", "));
         try {
             for (const count of [1, 2, 3, 4]) await playLocalMode(page, count);
         } catch (error) {

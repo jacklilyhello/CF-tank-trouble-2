@@ -7,6 +7,16 @@
         return;
     }
 
+    // The Google Play plugin inserts its loader while creating the game runtime.
+    // Set the Google client's reporting options before it can sample this visit.
+    window.___gcfg = {
+        csi: { rate: 0 },
+        gen204logger: { rate: 0 },
+        report: { rate: 0 },
+        debug: { reportExceptionRate: 0 },
+        signInDeprecation: { rate: 0 }
+    };
+
     jQuery(function () {
         cr_createRuntime("c2canvas");
     });
