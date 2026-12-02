@@ -109,8 +109,16 @@ async function exerciseWeapon(page, item, onEquipped, onTrace) {
             await page.evaluate(keys => window.weaponTrace.preparationKeys.push(keys), keys);
             for (const k of keys) await page.keyboard.down(k);
             try {
-                await page.waitForFunction(() => window.weaponTrace.latest.distance >= 50, undefined, { timeout: duration })
-                    .catch(error => { if (error.name !== 'TimeoutError') throw error; });
+                // Reaching a wall ends this movement pulse normally. Studio and CDP
+                // use different error wrappers for an expired Playwright wait.
+                await page.evaluate(ms => new Promise(resolve => {
+                    const end = performance.now() + ms;
+                    function next() {
+                        if (window.weaponTrace.latest.distance >= 50 || performance.now() >= end) resolve();
+                        else requestAnimationFrame(next);
+                    }
+                    next();
+                }), duration);
             } finally { for (const k of keys.reverse()) await page.keyboard.up(k); }
         }
         await page.waitForFunction(() => window.weaponTrace.stableTicks >= 3 && window.weaponTrace.latest.distance >= 50,
