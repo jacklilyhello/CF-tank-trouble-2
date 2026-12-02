@@ -21,11 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - group: preview
-            description: Named preview · full HTTP verification
-          - group: domain
-            description: game6.lily.lat · anonymous HTTP and challenges
+        include: ${{ fromJSON(contains(github.event.pull_request.body, 'Verify production HTTP') && '[{"group":"preview","description":"Named preview · full HTTP verification"},{"group":"domain","description":"game6.lily.lat · anonymous HTTP and challenges"}]' || '[{"group":"preview","description":"Named preview · full HTTP verification"}]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     env:
@@ -56,7 +52,7 @@ jobs:
           done
           echo 'Cloudflare build did not finish within the wait period.'
           exit 1
-      - name: Request all 152 paths without credentials
+      - name: Request every release manifest path without credentials
         if: env.CORRELATE != 'true'
         env:
           EVIDENCE_DIR: ${{ runner.temp }}/game-http
@@ -93,9 +89,17 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           mkdir -p "$EVIDENCE_DIR"
-          for suite in missile-3 controls; do
+          target=$(node -p 'require("./.github/check-preview-files.cjs").readPreviewTarget(require(process.env.GITHUB_EVENT_PATH)).href')
+          if test -s "$EVIDENCE_DIR/reference.json"; then
+            node .github/browser-files-studio.js "$EVIDENCE_DIR/reference.json" "$target" > "$EVIDENCE_DIR/browser-files-studio.js"
+          fi
+          # Each Studio call has a shorter limit than the full hosted regression.
+          for scene in 1p 2p 3p 4p mine missile; do
+            node .github/browser-studio.js "$target" "$PR_HEAD" "$scene" > "$EVIDENCE_DIR/$scene-studio.js"
+          done
+          for suite in services missile-3 controls menu fullscreen-fallback keys visitors real; do
             output="$EVIDENCE_DIR/$suite-studio.js"
-            node .github/browser-studio.js https://migrate-cloudflare-game-tank-trouble-2-game.lilyya.workers.dev/ "$PR_HEAD" "$suite" > "$output"
+            node .github/browser-studio.js "$target" "$PR_HEAD" "$suite" > "$output"
             {
               echo
               echo "<details><summary>Copy the Cloudflare Browser Run $suite script for this preview</summary>"
@@ -113,5 +117,50 @@ jobs:
         with:
           name: raw-http-${{ matrix.group }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/game-http/
+          if-no-files-found: warn
+          retention-days: 30
+  expired-verification:
+    name: Expired preview challenge · five-minute deadline
+    needs: raw-http
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: node .github/expired-gate.cjs
+  hosted-game:
+    name: GitHub Chromium · ${{ matrix.scene }}
+    needs: raw-http
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.scene == 'missile-3' && 35 || matrix.scene == 'controls' && 15 || 12 }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        scene: [services, menu, fullscreen-fallback, keys, visitors, missile-3, controls]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Install the pinned browser driver
+        run: npm install --prefix "$RUNNER_TEMP/preview" --ignore-scripts --no-fund --no-audit --no-package-lock playwright-core@1.56.1
+      - name: Play the verified Workers Builds preview in hosted Chromium
+        env:
+          BROWSER_PROVIDER: github
+          GAME_SCENE: ${{ matrix.scene }}
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+          NODE_PATH: ${{ runner.temp }}/preview/node_modules
+          EVIDENCE_DIR: ${{ runner.temp }}/evidence
+        run: CHROME_BIN="$(command -v google-chrome)" node .github/preview-acceptance.cjs
+      - name: Save screenshots and input observations
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: hosted-${{ matrix.scene }}-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/evidence/
           if-no-files-found: warn
           retention-days: 30

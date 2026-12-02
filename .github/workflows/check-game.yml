@@ -16,6 +16,14 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Use Node 24 for the Worker and SQLite checks
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+
+      - name: Verify match credentials and atomic leaderboard updates
+        run: node .github/worker-check.mjs
+
       - name: Install the browser test driver
         run: npm install --prefix "$RUNNER_TEMP/game-check" --ignore-scripts --no-fund --no-audit --no-package-lock playwright-core@1.56.1
 

@@ -1,0 +1,9 @@
+CREATE TABLE tt_projectiles (
+  round_id TEXT NOT NULL REFERENCES tt_rounds(id) ON DELETE CASCADE,
+  uid INTEGER NOT NULL,
+  type INTEGER NOT NULL,
+  x REAL NOT NULL,
+  y REAL NOT NULL,
+  seen INTEGER NOT NULL,
+  PRIMARY KEY(round_id, uid)
+) WITHOUT ROWID;

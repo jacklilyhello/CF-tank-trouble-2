@@ -1,11 +1,17 @@
 CACHE MANIFEST
-# Tank Trouble 2 10.9 - lily edition 3
+# Tank Trouble 2 10.9 - lily edition 4
 CACHE:
 index.html
 appmanifest.json
 js/main.js
+js/guest-match.js
+js/game-controls.js
+js/game-shell.js
+css/game-shell.css
 multiplayer-servers.json
 fonts/lato.css
+fonts/noto-sans-sc-game-ui.woff2
+fonts/noto-sans-math-game-title.woff2
 fonts/lato-S6u9w4BMUTPHh50XSwaPGR_p.woff2
 fonts/lato-S6u9w4BMUTPHh50XSwiPGQ.woff2
 fonts/lato-S6u9w4BMUTPHh6UVSwaPGR_p.woff2
