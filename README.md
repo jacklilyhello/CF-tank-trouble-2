@@ -14,7 +14,7 @@
   <a href="https://game6.lily.lat/">Play online</a> · <a href="#deploy-to-cloudflare">Deployment</a> · <a href="https://github.com/jacklilyhello/CF-tank-trouble-2/issues">Issues</a>
 </p>
 
-![Tank Trouble 2 home screen showing the four local play modes](docs/images/game-menu.png)
+![Tank Trouble 2 home screen showing the four local play modes](docs/images/game-menu-en.jpg)
 
 ## Play
 
