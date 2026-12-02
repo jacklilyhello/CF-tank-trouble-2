@@ -24,7 +24,7 @@ async function exerciseWeapon(page, item, onEquipped, onTrace) {
         const trace = { name, key, expectedPlayer:player, started:Date.now(), rounds:[], spawns:[], helperKeys:0,
             nativeMovement:0, presses:0, collected:0, natural:true };
         const seen = new Map();
-        let round, removed, nextUid, route, grid, progress;
+        let round, removed, nextUid, route, grid, progress, discharge, stalled;
         function finishRound() {
             if (!round) return;
             round.endTick = rt.tickcount;
@@ -46,7 +46,7 @@ async function exerciseWeapon(page, item, onEquipped, onTrace) {
                     helper:snapshot(tank(helperType)),mapPuid:types[44].instances[0]?.puid,
                     startScores:scores(),keys:[],removals:[],recoveries:[]};
                 trace.rounds.push(round);
-                grid = route = progress = removed = null;
+                grid = route = progress = removed = discharge = stalled = null;
                 seen.clear();
             }
             for (const drop of types[46].instances) {
@@ -131,31 +131,58 @@ async function exerciseWeapon(page, item, onEquipped, onTrace) {
         function pathTo(actor,actorType,drop,candidates) {
             const {map,nodes} = maze();
             const nearest = o => nodes.reduce((a,b) => distance(a,o) < distance(b,o) ? a : b);
-            const start = nearest(actor), goal = nearest(drop);
+            const goal = nearest(drop);
             const other = tank(actorType === 0 ? 9 : 0);
             const blocked = new Set(candidates.filter(p => p !== drop).map(p => nearest(p).i));
             // Two original drops can share a cell. It remains possible to drive
             // there; the collision and actual equipped animation determine the result.
             blocked.delete(goal.i);
             if (other && distance(actor,other) > 25) blocked.add(nearest(other).i);
-            const previous = new Map([[start.i,null]]), queue = [start.i];
-            for (let j = 0; j < queue.length && !previous.has(goal.i); j++) {
+            const previous = new Map([[goal.i,null]]), queue = [goal.i];
+            for (let j = 0; j < queue.length; j++) {
                 for (const i of nodes[queue[j]].neighbors) {
                     if (previous.has(i) || blocked.has(i)) continue;
                     previous.set(i,queue[j]); queue.push(i);
                 }
             }
-            if (!previous.has(goal.i)) return null;
+            // A tank midway between cells may be nearest a centre on the other
+            // side of a wall. Enter the BFS tree through a reachable nearby centre.
+            const starts = nodes.filter(n => previous.has(n.i) && !blocked.has(n.i) &&
+                distance(n,actor) <= map.tilewidth*1.15 &&
+                !rt.testSegmentOverlap(actor.x,actor.y,n.x,n.y,map));
+            starts.sort((a,b) => distance(a,actor)-distance(b,actor));
+            const start = starts.find(n => !(stalled?.puid === actor.puid && stalled.i === n.i &&
+                Date.now() < stalled.until)) || starts[0];
+            if (!start || (other && blocked.has(goal.i))) return null;
             const stops = [];
-            for (let i = goal.i; i !== null; i = previous.get(i)) stops.unshift(nodes[i]);
-            // Start from the nearest passage centre before making any corner.
+            for (let i = start.i; i !== null; i = previous.get(i)) stops.push(nodes[i]);
             if (distance(actor,start) < 4) stops.shift();
             if (!stops.length || distance(stops.at(-1),drop) > 2) stops.push({x:drop.x,y:drop.y});
-            // A tank midway between cells can be nearer a centre across a wall.
-            if (rt.testSegmentOverlap(actor.x,actor.y,stops[0].x,stops[0].y,map)) return null;
             return {actorType,uid:actor.uid,drop:drop.uid,stops};
         }
         const wait = ms => ({ms});
+        function helperCommand(actor) {
+            const controls = keys[helperType], weapon = actor.cur_animation.name;
+            if (!discharge || discharge.puid !== actor.puid || discharge.weapon !== weapon)
+                discharge = {puid:actor.puid,weapon,attempts:0};
+            discharge.attempts++;
+            if (weapon === 'WallBreaker') {
+                // The original WallBreaker event puts the weapon back when its
+                // reticle targets a boundary. Turn to find a destructible tile.
+                const sight = types[helperType === 0 ? 292 : 293].instances[0];
+                if (!sight || sight.x < 250 || sight.x > 715 || sight.y < 85 || sight.y > 545)
+                    return {key:controls.right,ms:125,rest:500};
+            }
+            // A held GatlingGun fires on the original 0.1s IsKeyCodeDown
+            // interval. DeathRay charges, fires, and returns to Default later.
+            if (weapon === 'GatlingGun') return {key:controls.fire,ms:1000,rest:250};
+            if (weapon === 'DeathRay') return {key:controls.fire,ms:100,rest:1600};
+            // When a terrain or pickup obstruction requires a new round, vary
+            // the helper's heading so repeated bullets do not retrace one path.
+            if (weapon === 'Default' && discharge.attempts % 4 === 0)
+                return {key:controls.right,ms:180};
+            return {key:controls.fire,ms:100,rest:400};
+        }
         function plan() {
             if (trace.equipped) return {equipped:true};
             const shooter = tank(tankType), helper = tank(helperType);
@@ -184,22 +211,25 @@ async function exerciseWeapon(page, item, onEquipped, onTrace) {
                 actorType = helperType;
                 if (needReset || helper.cur_animation.name !== 'Default' || !problemDrops.length) {
                     route = null;
-                    return {key:keys[helperType].fire,ms:100,rest:350};
+                    return helperCommand(helper);
                 }
                 routeTo = choose(helperType,problemDrops);
-                if (!routeTo) return {key:keys[helperType].fire,ms:100,rest:350};
+                if (!routeTo) return helperCommand(helper);
             }
             route = routeTo;
             const actor = tank(actorType), controls = keys[actorType];
             while (route.stops.length > 1 && distance(actor,route.stops[0]) < 4) route.stops.shift();
             const next = route.stops[0], dx = next.x-actor.x, dy = next.y-actor.y;
             const delta = Math.atan2(Math.sin(Math.atan2(dy,dx)-actor.angle),Math.cos(Math.atan2(dy,dx)-actor.angle));
-            if (!progress || progress.uid !== actor.uid || distance(progress,actor) > 4) {
-                progress = {uid:actor.uid,x:actor.x,y:actor.y,at:Date.now()};
+            const remaining = Math.hypot(dx,dy);
+            if (!progress || progress.puid !== actor.puid || progress.next !== next ||
+                remaining < progress.best-3) {
+                progress = {puid:actor.puid,next,best:remaining,at:Date.now()};
             } else if (Date.now()-progress.at > 3200) {
                 // Back out of a corner or of contact with the other tank and choose a new path.
                 round.recoveries.push({tick:rt.tickcount,type:actorType,tank:snapshot(actor),drop:route.drop,
                     waypoint:{x:next.x,y:next.y}});
+                stalled = {puid:actor.puid,i:next.i,until:Date.now()+2500};
                 route = progress = null;
                 return {key:controls.down,ms:200};
             }
