@@ -1,0 +1,71 @@
+name: Play Cloudflare preview
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, edited]
+  workflow_dispatch:
+    inputs:
+      preview_url:
+        description: Authorized game URL (the custom domain uses the verified deployed commit)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  browser-transport:
+    name: Browser Run verification method
+    if: >-
+      github.repository == 'jacklilyhello/CF-tank-trouble-2' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(github.event.pull_request.body, 'Preview URL: https://')))
+    runs-on: ubuntu-24.04
+    outputs:
+      use_cdp: ${{ steps.choose.outputs.use_cdp }}
+    steps:
+      - id: choose
+        name: Record the browser verification method
+        env:
+          STUDIO_SELECTED: >-
+            ${{ contains(github.event.pull_request.body, 'Browser Run: Script Studio') }}
+          CDP_CONFIGURED: ${{ secrets.CLOUDFLARE_BROWSER_API_TOKEN != '' && (secrets.CLOUDFLARE_ACCOUNT_ID != '' || vars.CLOUDFLARE_ACCOUNT_ID != '') }}
+        run: |
+          if [[ "$STUDIO_SELECTED" == true || "$CDP_CONFIGURED" != true ]]; then
+            echo 'use_cdp=false' >> "$GITHUB_OUTPUT"
+            echo 'Optional CDP job skipped. For the custom-domain browser check, run browser-run-studio.js from the domain HTTP artifact in Cloudflare Browser Run Script Studio and retain its JSON result. This job does not verify any browser requests.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'use_cdp=true' >> "$GITHUB_OUTPUT"
+          fi
+  browser-run:
+    name: Optional Cloudflare Browser Run CDP check
+    needs: browser-transport
+    if: needs.browser-transport.outputs.use_cdp == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install CDP driver
+        run: npm install --prefix "$RUNNER_TEMP/preview" --ignore-scripts --no-fund --no-audit --no-package-lock playwright-core@1.56.1
+      - name: Play on Cloudflare Browser Run and compare the live files
+        env:
+          NODE_PATH: ${{ runner.temp }}/preview/node_modules
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PRODUCTION_REFERENCE: ${{ vars.GAME6_DEPLOYED_SHA }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_BROWSER_API_TOKEN: ${{ secrets.CLOUDFLARE_BROWSER_API_TOKEN }}
+          EVIDENCE_DIR: ${{ runner.temp }}/preview-evidence
+        run: node .github/preview-acceptance.cjs
+      - name: Preserve browser observations and screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: preview-evidence-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ runner.temp }}/preview-evidence/
+          if-no-files-found: warn
+          retention-days: 30

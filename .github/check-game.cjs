@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const { chromium } = require("playwright-core");
+const { exerciseWeapon } = require("./weapon-trial.cjs");
 
 const site = "http://127.0.0.1:8173/";
 const profile = "https://www.lily.lat/";
@@ -125,39 +126,7 @@ async function waitForLayout(page, names, timeout = 30000) {
         names, { timeout });
 }
 
-async function usePowerUp(page, item) {
-    // Fix only the pickup type and position so a random maze cannot put it out of reach.
-    // The game handles the collision, equips the tank and responds to its normal fire key.
-    const pickupId = await page.evaluate(({ tankType, frame }) => {
-        const rt = window.cr_getC2Runtime();
-        const tank = rt.types_by_index[tankType].instances[0];
-        const pickup = rt.createInstance(rt.types_by_index[46], tank.layer, tank.x, tank.y);
-        const sprite = pickup.type.plugin.acts;
-        sprite.SetAnimFrame.call(pickup, frame);
-        sprite.StopAnim.call(pickup);
-        return pickup.uid;
-    }, item);
-    await page.waitForFunction(({ tankType, name, pickupId }) => {
-        const rt = window.cr_getC2Runtime();
-        return !rt.getObjectByUID(pickupId) && rt.types_by_index[tankType].instances[0]?.cur_animation.name === name;
-    }, { ...item, pickupId }, { timeout: 12000 });
-    const existing = await page.evaluate(type => window.cr_getC2Runtime().types_by_index[type].instances
-        .map(instance => instance.uid), item.projectile);
-    for (let attempt = 0; attempt < 5; attempt++) {
-        await page.keyboard.press(item.key, { delay: 90 });
-        try {
-            await page.waitForFunction(({ type, existing }) => window.cr_getC2Runtime().types_by_index[type]
-                .instances.some(instance => !existing.includes(instance.uid)),
-                { type: item.projectile, existing }, { timeout: 1300 });
-            console.log("Picked up and activated through keyboard:", item.name);
-            return;
-        } catch (error) {
-            if (error.name !== "TimeoutError" || attempt === 4) throw error;
-        }
-    }
-}
-
-async function playLocalMode(page, count) {
+async function playLocalMode(page, count, weapon) {
     const match = count + " Player";
     const controls = match + " Control";
     await page.goto(site, { waitUntil: "domcontentloaded" });
@@ -238,9 +207,11 @@ async function playLocalMode(page, count) {
         }
         assert.equal(await page.evaluate(() => window.shotsDuringCheck), true, "normal fire control must create a projectile");
     }
-    if (count === 2) {
-        await usePowerUp(page, { name: "Mines", frame: 5, tankType: 0, key: "m", projectile: 48 });
-        await usePowerUp(page, { name: "HomingMissile", frame: 3, tankType: 9, key: "q", projectile: 54 });
+    if (weapon) {
+        const shot = await exerciseWeapon(page, weapon,
+            name => console.log("Equipped through collision:", name),
+            trace => console.log("First weapon trial:", JSON.stringify(trace)));
+        console.log("Picked up and activated through keyboard:", shot.weapon, shot.projectileUid);
     }
     console.log("Reached local match via menu and controls:", match);
 }
@@ -312,7 +283,12 @@ async function play() {
         assert.deepEqual(rates, reportingOptions.map(() => 0));
         console.log("Google Play client loaded; effective reporting rates:", rates.join(", "));
         try {
-            for (const count of [1, 2, 3, 4]) await playLocalMode(page, count);
+            await playLocalMode(page, 1);
+            // Re-enter the menu for each weapon so the preceding round cannot affect the next pickup.
+            await playLocalMode(page, 2, { name: "Mines", frame: 5, tankType: 0, key: "m", projectile: 48 });
+            await playLocalMode(page, 2, { name: "HomingMissile", frame: 3, tankType: 9, key: "q", projectile: 54 });
+            await playLocalMode(page, 3);
+            await playLocalMode(page, 4);
         } catch (error) {
             const last = await page.evaluate(() => {
                 const rt = window.cr_getC2Runtime?.();
