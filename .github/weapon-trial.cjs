@@ -1,142 +1,220 @@
+// This function is embedded in the Script Studio program. Its page-side observer
+// reads the original maze, pickups and projectile ownership. All play is through
+// Chromium's keyboard, including clearing unwanted drops with the other player.
 async function exerciseWeapon(page, item, onEquipped, onTrace) {
-    const { tankType, frame, projectile, key, name } = item;
-    // Keep this observer self-contained for Script Studio. It uses the original layout's
-    // startup/death flags and the original Fire event's projectile owner fields.
-    await page.evaluate(item => {
-        const r = cr_getC2Runtime();
-        const player = item.tankType === 0 ? 1 : 2;
-        const ownerSlot = item.projectile === 54 ? 7 : 1;
-        const snap = o => o && ({ uid: o.uid, x: o.x, y: o.y, angle: o.angle,
-            animation: o.cur_animation?.name, frame: o.cur_frame, onScreen: o.type.plugin.cnds.IsOnScreen.call(o) });
-        const tanks = () => [0, 9].map(type => r.types_by_index[type].instances[0]);
-        const gv = n => r.all_global_vars.find(v => v.name === n)?.getValue();
-        const state = () => {
-            const t = tanks();
-            return { tick: r.tickcount, layout: r.running_layout?.name, firstTick: r.layout_first_tick,
-                changing: Boolean(r.changelayout), death: [gv('GreenDeath'), gv('RedDeath')], updateScores: gv('UpdateScores'),
-                groups: ['gamep2','generalp2','powerupsp2','firing'].map(n => Boolean(r.groups_by_name[n]?.group_active)),
-                keys: [gv('KeyP1'), gv('KeyP2')], tanks: t.map(snap),
-                distance: t.every(Boolean) ? Math.hypot(t[0].x-t[1].x, t[0].y-t[1].y) : null };
-        };
-        const trace = window.weaponTrace = { name: item.name, key: item.key, expectedPlayer: player,
-            initial: state(), placements: 0, presses: 0, preparationKeys: [], collectorChanges: [] };
-        let pickup, shooter, other, minimumUid;
-        let previous = '', stable = 0;
-        function observeShot(o, source) {
-            if (o.type !== r.types_by_index[item.projectile] || minimumUid === undefined ||
-                o.uid < minimumUid || trace.shot || o.instance_vars[ownerSlot] !== player) return;
-            trace.shot = { ...snap(o), source, tick: r.tickcount, ownerSlot, owner: o.instance_vars[ownerSlot],
-                distanceFromMuzzle: Math.hypot(o.x-trace.press.muzzle.x, o.y-trace.press.muzzle.y),
-                angleDelta: Math.atan2(Math.sin(o.angle-trace.press.tank.angle), Math.cos(o.angle-trace.press.tank.angle)) };
+    const { name, key, frame, projectile, tankType } = item;
+    const huntLimitMs = 9 * 60 * 1000;
+    await page.evaluate(({name, key, frame, tankType, projectile}) => {
+        const rt = window.cr_getC2Runtime(), types = rt.types_by_index;
+        const player = tankType === 0 ? 1 : 2, helperType = tankType === 0 ? 9 : 0;
+        const ownerSlot = projectile === 54 ? 7 : 1;
+        const keys = {0:{up:'ArrowUp',down:'ArrowDown',left:'ArrowLeft',right:'ArrowRight',fire:'m'},
+            9:{up:'e',down:'d',left:'s',right:'f',fire:'q'}};
+        for (const [type, number] of [[0,1],[9,2]]) {
+            const original = type === 0 ? [38,40,37,39,77] : [69,68,83,70,81];
+            for (const [i,action] of ['Up','Down','Left','Right','Fire'].entries()) {
+                if (rt.all_global_vars.find(v => v.name === 'P' + number + action + '_').getValue() !== original[i])
+                    throw Error('Natural weapon trial requires original two-player bindings');
+            }
         }
-        function sampleShots(source) {
-            if (minimumUid === undefined) return;
-            for (const o of r.types_by_index[item.projectile].instances) observeShot(o, source);
-            for (const o of r.createRow) observeShot(o, source);
+        const snapshot = o => o && ({uid:o.uid,x:o.x,y:o.y,angle:o.angle,animation:o.cur_animation?.name,frame:o.cur_frame});
+        const tank = type => types[type].instances[0];
+        const distance = (a,b) => Math.hypot(a.x-b.x,a.y-b.y);
+        const trace = { name, key, expectedPlayer:player, started:Date.now(), rounds:[], spawns:[], helperKeys:0,
+            nativeMovement:0, presses:0, collected:0, natural:true };
+        const seen = new Map();
+        let removed, nextUid, route, grid, progress;
+        function observeProjectile(o, source) {
+            if (nextUid == null || trace.shot || o.type !== types[projectile] ||
+                o.uid < nextUid || o.instance_vars[ownerSlot] !== player) return;
+            trace.shot = {...snapshot(o), tick:rt.tickcount, source, ownerSlot, owner:o.instance_vars[ownerSlot]};
         }
-        function onKey(e) {
-            if (!e.isTrusted || e.keyCode !== item.key.toUpperCase().charCodeAt(0)) return;
+        function sample() {
+            const shooter = tank(tankType);
+            if (rt.running_layout?.name !== '2 Player' || !shooter) return;
+            if (trace.rounds.at(-1)?.uid !== shooter.uid) {
+                trace.rounds.push({...snapshot(shooter),tick:rt.tickcount});
+                grid = route = progress = removed = null;
+                seen.clear();
+            }
+            for (const drop of types[46].instances) {
+                if (seen.has(drop.uid)) continue;
+                const spawn = {...snapshot(drop),tick:rt.tickcount,tank:snapshot(shooter), movement:trace.nativeMovement};
+                seen.set(drop.uid,spawn);
+                trace.spawns.push({uid:drop.uid,frame:drop.cur_frame,x:drop.x,y:drop.y,tick:rt.tickcount});
+            }
+            if (removed && !trace.equipped && !rt.getObjectByUID(removed.uid) &&
+                shooter.uid === removed.tank.uid && shooter.cur_animation.name === name && shooter.cur_frame === 0) {
+                trace.pickup = removed.spawn;
+                trace.removed = {uid:removed.uid,tick:removed.tick,tank:removed.tank};
+                trace.equipped = {...snapshot(shooter),tick:rt.tickcount};
+                trace.collected++;
+            }
+            if (nextUid != null) {
+                for (const o of types[projectile].instances) observeProjectile(o,'tick2');
+                for (const o of rt.createRow) observeProjectile(o,'tick2-pending');
+            }
+        }
+        function destroyed(o) {
+            if (o.type === types[46] && o.cur_frame === frame) {
+                const spawn = seen.get(o.uid), shooter = tank(tankType), other = tank(helperType);
+                // Require actual travel after this naturally observed drop appeared.
+                if (spawn && shooter?.uid === spawn.tank.uid && rt.testOverlap(shooter,o) &&
+                    (!other || !rt.testOverlap(other,o)) && distance(spawn.tank,shooter) > 2 &&
+                    trace.nativeMovement > spawn.movement)
+                    removed = {uid:o.uid,tick:rt.tickcount,tank:snapshot(shooter),spawn};
+            }
+            observeProjectile(o,'destroy');
+        }
+        function keydown(e) {
+            if (!e.isTrusted || e.repeat) return;
+            const wanted = keys[tankType], code = e.key.toLowerCase();
+            if ([wanted.up,wanted.down].some(k => k.toLowerCase() === code)) trace.nativeMovement++;
+            if (Object.values(keys[helperType]).some(k => k.toLowerCase() === code)) trace.helperKeys++;
+            if (code !== key) return;
             trace.presses++;
-            const t = r.getObjectByUID(shooter);
-            if (!t || trace.presses !== 1) return;
-            minimumUid = r.next_uid;
-            trace.press = { tick: r.tickcount, minimumUid, tank: snap(t), muzzle: { x: t.getImagePoint(1, true), y: t.getImagePoint(1, false) } };
+            const shooter = tank(tankType);
+            if (trace.presses === 1 && trace.equipped?.uid === shooter?.uid && shooter.cur_animation.name === name) {
+                nextUid = rt.next_uid;
+                trace.press = {tick:rt.tickcount, minimumUid:nextUid,tank:snapshot(shooter)};
+            }
         }
-        function afterKey(e) { if (e.isTrusted) sampleShots('after-keydown'); }
-        function collect() {
-            const t = tanks(), current = t.map(snap);
-            if (!pickup || !t.every(Boolean)) return;
-            for (let i = 0; i < 2; i++) {
-                if (current[i].animation !== 'Default' && !trace.collectorChanges.some(c => c.uid === current[i].uid && c.animation === current[i].animation)) {
-                    trace.collectorChanges.push({ player: i+1, tick: r.tickcount, ...current[i] });
+        const observer = {tick2:sample};
+        rt.tick2Me(observer);
+        rt.addDestroyCallback(destroyed);
+        window.addEventListener('keydown',keydown,true);
+
+        function maze() {
+            if (grid) return grid;
+            const map = types[44].instances[0];
+            if (!map) return null;
+            // Spawn event 6388544763699413 uses TileToPosition + half a tile,
+            // so passage centres are one full tile from the top/left origin.
+            const cols = Math.round(map.width/map.tilewidth) - 1, rows = Math.round(map.height/map.tileheight) - 1;
+            if (cols !== 9 || rows !== 9) throw Error('Unexpected original two-player maze size');
+            const nodes = Array.from({length:cols*rows},(_,i) => ({
+                x:map.x + (1 + i%cols)*map.tilewidth, y:map.y + (1 + Math.floor(i/cols))*map.tileheight,
+                i, neighbors:[]
+            }));
+            for (const p of nodes) for (const q of [p.i%cols < cols-1 && nodes[p.i+1],nodes[p.i+cols]]) {
+                if (q && !rt.testSegmentOverlap(p.x,p.y,q.x,q.y,map)) {
+                    p.neighbors.push(q.i); q.neighbors.push(p.i);
                 }
             }
-            if (trace.removed && !trace.equipped && !r.getObjectByUID(trace.pickup.uid) &&
-                t[player-1].uid === shooter && t[2-player].uid === other && t[player-1].cur_animation.name === item.name &&
-                t[player-1].cur_frame === 0 && t[2-player].cur_animation.name === 'Default') trace.equipped = state();
+            grid = {map,nodes}; return grid;
         }
-        const observer = { tick2() {
-            const current = state();
-            if (!pickup) {
-                const signature = JSON.stringify(current.tanks);
-                stable = signature === previous && !current.firstTick && !current.changing && current.layout === '2 Player' &&
-                    current.death.every(v => v === 0) && current.updateScores === 0 &&
-                    current.groups.every(Boolean) && current.tanks.every(t => t?.onScreen && t.animation === 'Default') ? stable + 1 : 0;
-                previous = signature; trace.stableTicks = stable; trace.latest = current;
-            } else collect();
-            sampleShots('tick2');
-        } };
-        function destroyed(o) {
-            if (pickup && o.uid === trace.pickup.uid) trace.removed = { tick: r.tickcount, pickup: snap(o), tanks: tanks().map(snap) };
-            observeShot(o, 'destroy');
+        function pathTo(actor,actorType,drop,candidates) {
+            const {map,nodes} = maze();
+            const nearest = o => nodes.reduce((a,b) => distance(a,o) < distance(b,o) ? a : b);
+            const start = nearest(actor), goal = nearest(drop);
+            const other = tank(actorType === 0 ? 9 : 0);
+            const blocked = new Set(candidates.filter(p => p !== drop).map(p => nearest(p).i));
+            if (other && distance(actor,other) > 25) blocked.add(nearest(other).i);
+            const previous = new Map([[start.i,null]]), queue = [start.i];
+            for (let j = 0; j < queue.length && !previous.has(goal.i); j++) {
+                for (const i of nodes[queue[j]].neighbors) {
+                    if (previous.has(i) || blocked.has(i)) continue;
+                    previous.set(i,queue[j]); queue.push(i);
+                }
+            }
+            if (!previous.has(goal.i)) return null;
+            const stops = [];
+            for (let i = goal.i; i !== null; i = previous.get(i)) stops.unshift(nodes[i]);
+            // Start from the nearest passage centre before making any corner.
+            if (distance(actor,start) < 4) stops.shift();
+            if (!stops.length || distance(stops.at(-1),drop) > 2) stops.push({x:drop.x,y:drop.y});
+            // A tank midway between cells can be nearer a centre across a wall.
+            if (rt.testSegmentOverlap(actor.x,actor.y,stops[0].x,stops[0].y,map)) return null;
+            return {actorType,uid:actor.uid,drop:drop.uid,stops};
         }
-        r.tick2Me(observer);
-        r.addDestroyCallback(destroyed);
-        window.addEventListener('keydown', onKey, true);
-        window.addEventListener('keydown', afterKey);
-        window.placeWeapon = () => {
-            if (trace.placements || stable < 3) throw Error('Weapon fixture is not ready');
-            const t = tanks(), target = t[player-1];
-            if (Math.hypot(t[0].x-t[1].x,t[0].y-t[1].y) < 50) throw Error('Tanks too close for exclusive pickup');
-            trace.ready = state();
-            shooter = target.uid; other = t[2-player].uid;
-            pickup = r.createInstance(r.types_by_index[46], target.layer, target.x, target.y);
-            trace.placements++;
-            const acts = pickup.type.plugin.acts;
-            acts.SetAnimFrame.call(pickup, item.frame); acts.StopAnim.call(pickup);
-            trace.pickup = { ...snap(pickup), tick: r.tickcount, overlaps: t.map(o => r.testOverlap(o,pickup)) };
-            if (!trace.pickup.overlaps[player-1] || trace.pickup.overlaps[2-player] || pickup.cur_frame !== item.frame)
-                throw Error('Pickup must overlap only its intended tank on the required frame');
+        const wait = ms => ({ms});
+        function plan() {
+            if (trace.equipped) return {equipped:true};
+            const shooter = tank(tankType), helper = tank(helperType);
+            const drops = types[46].instances;
+            if (!shooter || !helper || !maze() || rt.running_layout?.name !== '2 Player') return wait(320);
+            const desired = drops.filter(o => o.cur_frame === frame);
+            const needReset = shooter.cur_animation.name !== 'Default';
+            const problemDrops = drops.filter(o => o.cur_frame !== frame);
+            // A full board stops the original 12-second spawn event. The other
+            // player can collect/discharge unwanted weapons without a pre-shot
+            // from the player whose first Q/M is under observation.
+            let actorType = tankType;
+            let routeTo = null;
+            function choose(type,targets) {
+                const actor = tank(type);
+                if (route?.actorType === type && route.uid === actor.uid &&
+                    targets.some(o => o.uid === route.drop) && route.stops.length) return route;
+                const paths = targets.map(drop => pathTo(actor,type,drop,drops)).filter(Boolean);
+                return paths.sort((a,b) => a.stops.length-b.stops.length)[0];
+            }
+            if (!needReset) routeTo = choose(tankType,desired);
+            if (!routeTo) {
+                if (!needReset && !desired.length && drops.length < 3) return wait(550);
+                actorType = helperType;
+                if (needReset || helper.cur_animation.name !== 'Default' || !problemDrops.length) {
+                    route = null;
+                    return {key:keys[helperType].fire,ms:100,rest:350};
+                }
+                routeTo = choose(helperType,problemDrops);
+                if (!routeTo) return {key:keys[helperType].fire,ms:100,rest:350};
+            }
+            route = routeTo;
+            const actor = tank(actorType), controls = keys[actorType];
+            while (route.stops.length > 1 && distance(actor,route.stops[0]) < 4) route.stops.shift();
+            const next = route.stops[0], dx = next.x-actor.x, dy = next.y-actor.y;
+            const delta = Math.atan2(Math.sin(Math.atan2(dy,dx)-actor.angle),Math.cos(Math.atan2(dy,dx)-actor.angle));
+            if (!progress || progress.uid !== actor.uid || distance(progress,actor) > 4) {
+                progress = {uid:actor.uid,x:actor.x,y:actor.y,at:Date.now()};
+            } else if (Date.now()-progress.at > 3200) {
+                // Back out of a corner or of contact with the other tank and choose a new path.
+                route = progress = null;
+                return {key:controls.down,ms:200};
+            }
+            if (Math.abs(delta) > .13)
+                return {key:delta > 0 ? controls.right : controls.left,ms:Math.max(20,Math.min(260,Math.abs(delta)*218))};
+            // The original forward speed is 125 units/s. Stop before each corner.
+            return {key:controls.up,ms:Math.max(25,Math.min(240,(Math.hypot(dx,dy)-1)*7.5))};
+        }
+        window.naturalWeaponTrial = {
+            name, trace, plan, stop() {
+                rt.untick2Me(observer); rt.removeDestroyCallback(destroyed);
+                window.removeEventListener('keydown',keydown,true);
+            }
         };
-        window.stopWeapon = () => {
-            r.untick2Me(observer); r.removeDestroyCallback(destroyed);
-            window.removeEventListener('keydown', onKey, true); window.removeEventListener('keydown', afterKey);
-        };
-    }, { tankType, frame, projectile, key, name });
+        sample();
+    }, {name,key,frame,projectile,tankType});
+
+    const until = Date.now() + huntLimitMs;
     try {
-        await page.waitForFunction(() => window.weaponTrace.stableTicks >= 3, undefined, { timeout: 7000 });
-        // Both spawns are selected independently from the original 9x9 grid.
-        // Separate a shared spawn through P1's original keys, before placing anything.
-        // Straight travel can pass an entire maze cell. Continuous steering alone
-        // can draw a small circle around the shared spawn without ever separating.
-        for (const [direction, turn, duration] of [
-            ['ArrowUp', false, 650], ['ArrowDown', false, 900],
-            ['ArrowUp', true, 180], ['ArrowUp', false, 750], ['ArrowDown', false, 900],
-            ['ArrowDown', true, 180], ['ArrowUp', false, 750], ['ArrowDown', false, 900]
-        ]) {
-            if (await page.evaluate(() => window.weaponTrace.latest.distance >= 50)) break;
-            const keys = turn ? [direction, 'ArrowRight'] : [direction];
-            await page.evaluate(keys => window.weaponTrace.preparationKeys.push(keys), keys);
-            for (const k of keys) await page.keyboard.down(k);
-            try {
-                // Reaching a wall ends this movement pulse normally. Studio and CDP
-                // use different error wrappers for an expired Playwright wait.
-                await page.evaluate(ms => new Promise(resolve => {
-                    const end = performance.now() + ms;
-                    function next() {
-                        if (window.weaponTrace.latest.distance >= 50 || performance.now() >= end) resolve();
-                        else requestAnimationFrame(next);
-                    }
-                    next();
-                }), duration);
-            } finally { for (const k of keys.reverse()) await page.keyboard.up(k); }
+        while (Date.now() < until) {
+            const command = await page.evaluate(() => window.naturalWeaponTrial.plan());
+            if (command.equipped) break;
+            if (command.key) {
+                await page.keyboard.down(command.key);
+                try { await page.waitForTimeout(command.ms); }
+                finally { await page.keyboard.up(command.key); }
+                if (command.rest) await page.waitForTimeout(command.rest);
+            } else await page.waitForTimeout(command.ms);
         }
-        await page.waitForFunction(() => window.weaponTrace.stableTicks >= 3 && window.weaponTrace.latest.distance >= 50,
-            undefined, { timeout: 5000 });
-        await page.evaluate(() => window.placeWeapon());
-        await page.waitForFunction(() => Boolean(window.weaponTrace.equipped), undefined, { timeout: 5000 });
+        if (!await page.evaluate(() => Boolean(window.naturalWeaponTrial.trace.equipped)))
+            throw Error('Timed out waiting for a naturally spawned and collected ' + name);
         await onEquipped(name);
-        await page.keyboard.press(key, { delay: 90 });
-        await page.waitForFunction(() => Boolean(window.weaponTrace.shot), undefined, { timeout: 3500 });
-        const trace = await page.evaluate(() => window.weaponTrace);
-        if (trace.presses !== 1 || trace.placements !== 1 || trace.press?.tank?.uid !== trace.ready.tanks[trace.expectedPlayer-1].uid)
-            throw Error('Expected one fixture and one trusted press from the equipped tank');
-        return { weapon: name, pickupId: trace.pickup.uid, equipped: true, key,
-            projectileUid: trace.shot.uid, projectile: trace.shot.uid, trace };
+        await page.keyboard.press(key,{delay:90});
+        await page.waitForFunction(() => Boolean(window.naturalWeaponTrial.trace.shot),undefined,{timeout:4000});
+        const trace = await page.evaluate(() => window.naturalWeaponTrial.trace);
+        if (trace.presses !== 1 || trace.collected !== 1 || trace.press.tank.uid !== trace.removed.tank.uid ||
+            trace.shot.uid < trace.press.minimumUid || trace.shot.owner !== trace.expectedPlayer)
+            throw Error('Expected one trusted fire press from the tank that collected the natural pickup');
+        return {weapon:name,pickupId:trace.pickup.uid,equipped:true,key,projectileUid:trace.shot.uid,projectile:trace.shot.uid,trace};
     } finally {
-        const trace = await page.evaluate(() => { window.stopWeapon(); return window.weaponTrace; });
+        const trace = await page.evaluate(() => {
+            const run = window.naturalWeaponTrial;
+            run.stop();
+            delete window.naturalWeaponTrial;
+            return run.trace;
+        });
         onTrace(trace);
     }
 }
-
 module.exports = { exerciseWeapon };

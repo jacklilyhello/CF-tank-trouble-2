@@ -16,9 +16,14 @@ async function featureTrial({browser, page, out, scene, check, snap, layout, sel
     }
     async function board() {
         return await page.evaluate(async () => {
-            const response = await fetch('/api/leaderboard' + location.search, {cache:'no-store'});
-            if (!response.ok) throw Error('Leaderboard HTTP ' + response.status);
-            return await response.json();
+            const url = new URL('/api/leaderboard' + location.search, location.origin);
+            for (;;) {
+                const response = await fetch(url, {cache:'no-store'});
+                if (!response.ok) throw Error('Leaderboard HTTP ' + response.status);
+                const data = await response.json();
+                if (!data.me || !data.nextCursor || data.entries.some(row => row.name === data.me)) return data;
+                url.searchParams.set('cursor', data.nextCursor);
+            }
         });
     }
     const branch = new URL(target).host;
@@ -207,7 +212,10 @@ async function featureTrial({browser, page, out, scene, check, snap, layout, sel
         try {
             if (credited) return await route.continue();
             const replies = await Promise.all([route.fetch(), route.fetch()]);
-            const verdicts = await Promise.all(replies.map(async r => ({status:r.status(),credited:(await r.json()).credited})));
+            const verdicts = await Promise.all(replies.map(async r => {
+                const {settled, credited} = await r.json();
+                return {status:r.status(), settled, credited};
+            }));
             if (verdicts.some(r => r.credited === true)) {
                 winningReplies = verdicts;
                 credited = true;
@@ -219,7 +227,10 @@ async function featureTrial({browser, page, out, scene, check, snap, layout, sel
         const observer = await viewer.newPage();
         await observer.goto(target + '?verification=test', {waitUntil:'domcontentloaded'});
         await observer.locator('#game-ranking').click();
-        await enter(1);
+        const greenScore = () => page.evaluate(() => Number(window.cr_getC2Runtime().all_global_vars
+            .find(v => v.name === 'GreenScore').getValue()));
+        let initialGreen;
+        await enter(1, async () => { initialGreen = await greenScore(); });
         const original = await board();
         check(typeof original.me === 'string', 'Missing public guest name');
         const total = b => b.entries.find(row => row.name === original.me)?.score || 0;
@@ -251,17 +262,38 @@ async function featureTrial({browser, page, out, scene, check, snap, layout, sel
             await page.waitForTimeout(65);
         }
         check(credited, 'No original solo scoring round observed');
-        check(winningReplies.filter(r => r.credited).length === 1 && winningReplies.every(r => r.status >= 200 && r.status < 300), 'Concurrent settlement did not deduplicate');
+        check(winningReplies.length === 2 && winningReplies.every(r => r.status >= 200 && r.status < 300 && r.settled === true) &&
+            winningReplies.filter(r => r.credited === true).length === 1 &&
+            winningReplies.filter(r => r.credited === false).length === 1, 'Concurrent settlement did not return two finalized receipts with exactly one credit');
+        const finalGreen = await greenScore();
+        check(finalGreen === initialGreen + 1, 'The credited round did not add one original GreenScore');
+        out.originalGreenScore = {before:initialGreen, after:finalGreen};
         out.concurrentSettlement = winningReplies;
         await back();
         await page.reload({waitUntil:'domcontentloaded'});
         const refreshed = await board();
         check(refreshed.me === original.me && total(refreshed) === initial+1, 'Refresh did not retain exactly one point');
         await observer.reload({waitUntil:'domcontentloaded'});
-        await observer.locator('#game-ranking').click();
-        const row = observer.locator('#ranking-rows tr').filter({hasText:original.me});
-        await row.waitFor({state:'visible'});
-        check((await row.innerText()).includes(String(initial+1)), 'Independent visitor could not see the score');
+        const rows = observer.locator('#ranking-rows tr');
+        const row = rows.filter({has:observer.getByRole('cell', {name:original.me, exact:true})});
+        let button = observer.locator('#game-ranking');
+        let loaded = 0;
+        for (;;) {
+            const [response] = await Promise.all([
+                observer.waitForResponse(r => new URL(r.url()).pathname === '/api/leaderboard'), button.click()
+            ]);
+            check(response.ok(), 'Independent visitor could not load the leaderboard');
+            const data = await response.json();
+            check(data.me !== original.me, 'Independent visitor unexpectedly shared the scorer identity');
+            loaded += data.entries.length;
+            if (loaded) await rows.nth(loaded-1).waitFor({state:'visible'});
+            if (await row.count() || !data.nextCursor) break;
+            button = observer.locator('#ranking-more');
+        }
+        check(await row.count() === 1, 'Expected one row with the scoring visitor name');
+        const cells = row.locator('td');
+        check(await cells.nth(1).textContent() === original.me && await cells.nth(2).textContent() === String(initial+1),
+            'Independent visitor saw a different name or score in the leaderboard cells');
         out.sharedScore = initial + 1;
         await page.locator('#game-ranking').click();
         await snap('settled-board');
@@ -275,12 +307,28 @@ async function featureTrial({browser, page, out, scene, check, snap, layout, sel
             await page.waitForTimeout(180);
         }
         check(await localTotal() > start,'No completed multiplayer round observed');
-        await back();
+        const ended = r => new URL(r.url()).pathname === '/api/matches/end' && r.request().method() === 'POST';
+        const [multiEnd] = await Promise.all([page.waitForResponse(ended), back()]);
+        check(multiEnd.ok() && (await multiEnd.json()).ended === true,'Multiplayer session did not close');
         check(total(await board()) === initial + 1,'Multiplayer changed the public score');
-        await enter(1, undefined, true);
-        await back();
-        check(total(await board()) === initial + 1,'Leaving an unsettled game added a point');
-        out.multiplayerAndAbandoned = 'score unchanged';
+        let settlements = 0;
+        const countSettlement = request => {
+            if (new URL(request.url()).pathname === '/api/rounds/settle' && request.method() === 'POST') settlements++;
+        };
+        page.on('request', countSettlement);
+        try {
+            const [opened] = await Promise.all([
+                page.waitForResponse(r => new URL(r.url()).pathname === '/api/rounds' && r.request().method() === 'POST',
+                    {timeout:60000}), enter(1)
+            ]);
+            check(opened.ok() && typeof (await opened.json()).round === 'string', 'Solo game did not open a server round');
+            const [closed] = await Promise.all([page.waitForResponse(ended), back()]);
+            check(closed.ok() && (await closed.json()).ended === true, 'Abandoned solo match did not close');
+            check(settlements === 0, 'Abandoned round submitted a settlement before the match closed');
+            check(total(await board()) === initial + 1, 'Leaving an unsettled game added a point');
+            out.abandonedRound = {opened:opened.status(), closed:closed.status(), settlementRequests:settlements, score:initial+1};
+            out.multiplayerAndAbandoned = 'score unchanged';
+        } finally { page.off('request',countSettlement); }
     } finally { await viewer.close(); }
 }
 module.exports = {featureTrial};

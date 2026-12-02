@@ -93,7 +93,11 @@ jobs:
           if test -s "$EVIDENCE_DIR/reference.json"; then
             node .github/browser-files-studio.js "$EVIDENCE_DIR/reference.json" "$target" > "$EVIDENCE_DIR/browser-files-studio.js"
           fi
-          for suite in services missile-3 controls menu keys visitors real; do
+          # Each Studio call has a shorter limit than the full hosted regression.
+          for scene in 1p 2p 3p 4p mine missile; do
+            node .github/browser-studio.js "$target" "$PR_HEAD" "$scene" > "$EVIDENCE_DIR/$scene-studio.js"
+          done
+          for suite in services missile-3 controls menu fullscreen-fallback keys visitors real; do
             output="$EVIDENCE_DIR/$suite-studio.js"
             node .github/browser-studio.js "$target" "$PR_HEAD" "$suite" > "$output"
             {
@@ -130,13 +134,13 @@ jobs:
     name: GitHub Chromium · ${{ matrix.scene }}
     needs: raw-http
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: ${{ matrix.scene == 'missile-3' && 35 || matrix.scene == 'controls' && 15 || 12 }}
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        scene: [services, menu, keys, visitors, missile-3, controls]
+        scene: [services, menu, fullscreen-fallback, keys, visitors, missile-3, controls]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

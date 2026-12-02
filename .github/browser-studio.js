@@ -1,15 +1,16 @@
 const { exerciseWeapon } = require('./weapon-trial.cjs');
 const { featureTrial } = require('./menu-trial.cjs');
+const { fullscreenFallback } = require('./fullscreen-fallback.cjs');
 
 function validateConfiguration(target, commit, scene) {
     const host = new URL(target).host;
     const approved = /^[a-z0-9-]+-tank-trouble-2-game\.lilyya\.workers\.dev$/.test(host);
     if (!approved || target !== 'https://' + host + '/') throw Error('Use the root HTTPS URL of an authorized game host');
     if (!/^[a-f0-9]{40}$/.test(commit) || /^0{40}$/.test(commit)) throw Error('Expected the full PR or production reference commit SHA');
-    if (!/^(services|[1-4]p|mine|missile|regression|missile-3|controls|menu|keys|visitors|real)$/.test(scene)) throw Error('Invalid scene');
+    if (!/^(services|[1-4]p|mine|missile|regression|missile-3|controls|menu|fullscreen-fallback|keys|visitors|real)$/.test(scene)) throw Error('Invalid scene');
 }
 
-async function runStudioScene(page, TARGET, COMMIT, SCENE, SCREENSHOTS, exerciseWeapon, featureTrial, browser, environment) {
+async function runStudioScene(page, TARGET, COMMIT, SCENE, SCREENSHOTS, exerciseWeapon, featureTrial, browser, environment, fullscreenFallback) {
     const url = new URL(TARGET);
     const host = url.host;
     const out = { scene: SCENE, target: TARGET, expected: COMMIT, started: new Date().toISOString(), passed: false,
@@ -221,7 +222,7 @@ async function runStudioScene(page, TARGET, COMMIT, SCENE, SCREENSHOTS, exercise
         const result = await exerciseWeapon(page, item, () => snap('equipped'), trace => { out.weaponTrial = trace; });
         out.weapon = { ...item, equipped: result.equipped, pickup: result.pickupId, projectile: result.projectileUid,
             observation: result.trace.shot.source, owner: result.trace.shot.owner,
-            fixture: 'One fixed pickup at tank center; original collision and one native fire key' };
+            pickupMethod: 'Original maze pickup reached with movement keys, followed by one native fire key' };
     }
     try {
         const verification = SCENE === 'real' ? '' : '?verification=test';
@@ -244,6 +245,8 @@ async function runStudioScene(page, TARGET, COMMIT, SCENE, SCREENSHOTS, exercise
         if (SCENE === 'real') {
             check(out.credentialType === 'project Turnstile widget', 'Real project widget unavailable');
             await enter(1);
+        } else if (SCENE === 'fullscreen-fallback') {
+            out.fullscreen = await fullscreenFallback({page, check, snap});
         } else if (['menu','keys','visitors'].includes(SCENE)) {
             await featureTrial({ browser, page, out, scene: SCENE, check, snap, layout, selectMode, enter, drive, press, target: TARGET });
         } else if (SCENE === 'services') {
@@ -277,7 +280,7 @@ async function runStudioScene(page, TARGET, COMMIT, SCENE, SCREENSHOTS, exercise
 
 // This orchestrator is also embedded in the Studio expression. Everything it uses is
 // supplied explicitly, so the resulting script needs only the remote Playwright API.
-async function runProgram({ browser }, config, sceneRunner, weaponTrial, featureTrial) {
+async function runProgram({ browser }, config, sceneRunner, weaponTrial, featureTrial, fullscreenFallback) {
     const missiles = ['missile', 'missile', 'missile'];
     const controls = ['mine', '1p', '2p', '3p', '4p'];
     const suites = { 'missile-3': missiles, controls, regression: [...missiles, ...controls] };
@@ -290,7 +293,7 @@ async function runProgram({ browser }, config, sceneRunner, weaponTrial, feature
         try {
             context = await browser.newContext({ viewport: { width: 965, height: 644 }, hasTouch: true });
             const page = await context.newPage();
-            result = await sceneRunner(page, config.target, config.commit, scene, config.screenshots, weaponTrial, featureTrial, browser, config.environment);
+            result = await sceneRunner(page, config.target, config.commit, scene, config.screenshots, weaponTrial, featureTrial, browser, config.environment, fullscreenFallback);
         } catch (e) {
             result = { scene, started, finished: new Date().toISOString(), passed: false, error: 'Scene setup or execution failed: ' + e.name };
         } finally {
@@ -314,9 +317,10 @@ function renderStudio(target, commit, scene, screenshots = !['regression', 'miss
         'async (args) => {',
         exerciseWeapon.toString(),
         featureTrial.toString(),
+        fullscreenFallback.toString(),
         runStudioScene.toString(),
         runProgram.toString(),
-        'return await runProgram(args, ' + config + ', runStudioScene, exerciseWeapon, featureTrial);',
+        'return await runProgram(args, ' + config + ', runStudioScene, exerciseWeapon, featureTrial, fullscreenFallback);',
         '}'
     ].join('\n');
 }
@@ -326,7 +330,7 @@ if (require.main === module) {
     try {
         const [target, commit, scene, flag, ...extra] = process.argv.slice(2);
         if (!target || !commit || !scene || extra.length || (flag && !['--screenshots', '--no-screenshots'].includes(flag))) {
-            throw Error('Usage: node .github/browser-studio.js <HTTPS-root-URL> <full-SHA> <services|1p|2p|3p|4p|mine|missile|regression|missile-3|controls|menu|keys|visitors|real> [--screenshots|--no-screenshots]');
+            throw Error('Usage: node .github/browser-studio.js <HTTPS-root-URL> <full-SHA> <services|1p|2p|3p|4p|mine|missile|regression|missile-3|controls|menu|fullscreen-fallback|keys|visitors|real> [--screenshots|--no-screenshots]');
         }
         const screenshots = flag ? flag === '--screenshots' : undefined;
         process.stdout.write(renderStudio(target, commit, scene, screenshots) + '\n');

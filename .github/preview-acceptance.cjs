@@ -8,6 +8,7 @@ const { inspectFiles } = require('./browser-files-studio.js');
 const { runProgram,runStudioScene } = require('./browser-studio.js');
 const { exerciseWeapon } = require('./weapon-trial.cjs');
 const { featureTrial } = require('./menu-trial.cjs');
+const { fullscreenFallback } = require('./fullscreen-fallback.cjs');
 
 async function play() {
     assert.equal(process.env.GITHUB_ACTIONS,'true');
@@ -19,7 +20,7 @@ async function play() {
     fs.mkdirSync(evidence,{recursive:true});
     const hosted = process.env.BROWSER_PROVIDER === 'github';
     const sceneName = process.env.GAME_SCENE;
-    const scenes = ['services','menu','keys','visitors','missile-3','controls','real'];
+    const scenes = ['services','menu','fullscreen-fallback','keys','visitors','missile-3','controls','real'];
     if (hosted) assert.ok(scenes.includes(sceneName) && sceneName !== 'real', 'Unknown hosted test scenario');
     async function connect() {
         if (hosted) return chromium.launch({executablePath:process.env.CHROME_BIN,
@@ -42,7 +43,7 @@ async function play() {
         }
         const environment = hosted ? 'GitHub-hosted Linux Chromium' : 'Cloudflare Browser Run Chromium';
         for (const scene of hosted ? [sceneName] : scenes) {
-            const result = await runProgram({browser},{target,commit,scene,environment,screenshots:true},runStudioScene,exerciseWeapon,featureTrial);
+            const result = await runProgram({browser},{target,commit,scene,environment,screenshots:true},runStudioScene,exerciseWeapon,featureTrial,fullscreenFallback);
             for (const [i,trial] of (result.trials || [result]).entries()) {
                 for (const pic of trial.screenshots || []) {
                     assert.match(pic.label,/^[a-z0-9-]+$/i);
