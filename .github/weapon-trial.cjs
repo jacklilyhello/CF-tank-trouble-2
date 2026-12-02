@@ -17,13 +17,19 @@ async function exerciseWeapon(page, item, onEquipped, onTrace) {
                     throw Error('Natural weapon trial requires original two-player bindings');
             }
         }
-        const snapshot = o => o && ({uid:o.uid,x:o.x,y:o.y,angle:o.angle,animation:o.cur_animation?.name,frame:o.cur_frame});
+        const snapshot = o => o && ({uid:o.uid,puid:o.puid,x:o.x,y:o.y,angle:o.angle,animation:o.cur_animation?.name,frame:o.cur_frame});
         const tank = type => types[type].instances[0];
+        const scores = () => ['GreenScore','RedScore'].map(k => rt.all_global_vars.find(v => v.name === k).getValue());
         const distance = (a,b) => Math.hypot(a.x-b.x,a.y-b.y);
         const trace = { name, key, expectedPlayer:player, started:Date.now(), rounds:[], spawns:[], helperKeys:0,
             nativeMovement:0, presses:0, collected:0, natural:true };
         const seen = new Map();
-        let removed, nextUid, route, grid, progress;
+        let round, removed, nextUid, route, grid, progress;
+        function finishRound() {
+            if (!round) return;
+            round.endTick = rt.tickcount;
+            round.endScores = scores();
+        }
         function observeProjectile(o, source) {
             if (nextUid == null || trace.shot || o.type !== types[projectile] ||
                 o.uid < nextUid || o.instance_vars[ownerSlot] !== player) return;
@@ -32,8 +38,14 @@ async function exerciseWeapon(page, item, onEquipped, onTrace) {
         function sample() {
             const shooter = tank(tankType);
             if (rt.running_layout?.name !== '2 Player' || !shooter) return;
-            if (trace.rounds.at(-1)?.uid !== shooter.uid) {
-                trace.rounds.push({...snapshot(shooter),tick:rt.tickcount});
+            // Construct reuses the exported UID for layout-placed tanks after
+            // every NewRound. The runtime assigns a fresh puid on each creation.
+            if (round?.shooter.puid !== shooter.puid) {
+                finishRound();
+                round = {number:trace.rounds.length+1,tick:rt.tickcount,shooter:snapshot(shooter),
+                    helper:snapshot(tank(helperType)),mapPuid:types[44].instances[0]?.puid,
+                    startScores:scores(),keys:[],removals:[],recoveries:[]};
+                trace.rounds.push(round);
                 grid = route = progress = removed = null;
                 seen.clear();
             }
@@ -41,10 +53,10 @@ async function exerciseWeapon(page, item, onEquipped, onTrace) {
                 if (seen.has(drop.uid)) continue;
                 const spawn = {...snapshot(drop),tick:rt.tickcount,tank:snapshot(shooter), movement:trace.nativeMovement};
                 seen.set(drop.uid,spawn);
-                trace.spawns.push({uid:drop.uid,frame:drop.cur_frame,x:drop.x,y:drop.y,tick:rt.tickcount});
+                trace.spawns.push({round:round.number,uid:drop.uid,frame:drop.cur_frame,x:drop.x,y:drop.y,tick:rt.tickcount});
             }
             if (removed && !trace.equipped && !rt.getObjectByUID(removed.uid) &&
-                shooter.uid === removed.tank.uid && shooter.cur_animation.name === name && shooter.cur_frame === 0) {
+                shooter.puid === removed.tank.puid && shooter.cur_animation.name === name && shooter.cur_frame === 0) {
                 trace.pickup = removed.spawn;
                 trace.removed = {uid:removed.uid,tick:removed.tick,tank:removed.tank};
                 trace.equipped = {...snapshot(shooter),tick:rt.tickcount};
@@ -56,10 +68,12 @@ async function exerciseWeapon(page, item, onEquipped, onTrace) {
             }
         }
         function destroyed(o) {
+            if (round && [types[46],types[0],types[9]].includes(o.type))
+                round.removals.push({tick:rt.tickcount,type:o.type.index,...snapshot(o)});
             if (o.type === types[46] && o.cur_frame === frame) {
                 const spawn = seen.get(o.uid), shooter = tank(tankType), other = tank(helperType);
                 // Require actual travel after this naturally observed drop appeared.
-                if (spawn && shooter?.uid === spawn.tank.uid && rt.testOverlap(shooter,o) &&
+                if (spawn && shooter?.puid === spawn.tank.puid && rt.testOverlap(shooter,o) &&
                     (!other || !rt.testOverlap(other,o)) && distance(spawn.tank,shooter) > 2 &&
                     trace.nativeMovement > spawn.movement)
                     removed = {uid:o.uid,tick:rt.tickcount,tank:snapshot(shooter),spawn};
@@ -69,29 +83,40 @@ async function exerciseWeapon(page, item, onEquipped, onTrace) {
         function keydown(e) {
             if (!e.isTrusted || e.repeat) return;
             const wanted = keys[tankType], code = e.key.toLowerCase();
+            if (round) round.keys.push([rt.tickcount,'down',e.code]);
             if ([wanted.up,wanted.down].some(k => k.toLowerCase() === code)) trace.nativeMovement++;
             if (Object.values(keys[helperType]).some(k => k.toLowerCase() === code)) trace.helperKeys++;
             if (code !== key) return;
             trace.presses++;
             const shooter = tank(tankType);
-            if (trace.presses === 1 && trace.equipped?.uid === shooter?.uid && shooter.cur_animation.name === name) {
+            if (trace.presses === 1 && trace.equipped?.puid === shooter?.puid && shooter.cur_animation.name === name) {
                 nextUid = rt.next_uid;
                 trace.press = {tick:rt.tickcount, minimumUid:nextUid,tank:snapshot(shooter)};
             }
+        }
+        function keyup(e) {
+            if (round && e.isTrusted) round.keys.push([rt.tickcount,'up',e.code]);
         }
         const observer = {tick2:sample};
         rt.tick2Me(observer);
         rt.addDestroyCallback(destroyed);
         window.addEventListener('keydown',keydown,true);
+        window.addEventListener('keyup',keyup,true);
 
         function maze() {
-            if (grid) return grid;
             const map = types[44].instances[0];
             if (!map) return null;
             // Spawn event 6388544763699413 uses TileToPosition + half a tile,
             // so passage centres are one full tile from the top/left origin.
             const cols = Math.round(map.width/map.tilewidth) - 1, rows = Math.round(map.height/map.tileheight) - 1;
             if (cols !== 9 || rows !== 9) throw Error('Unexpected original two-player maze size');
+            // Map generation and a naturally fired WallBreaker can also change
+            // wall geometry while the same tilemap instance is alive.
+            const tiles = [];
+            for (let y = 0; y <= rows; y++) for (let x = 0; x <= cols; x++) tiles.push(map.getTileAt(x,y));
+            const fingerprint = tiles.join(',');
+            if (grid?.puid === map.puid && grid.tiles === fingerprint) return grid;
+            route = progress = null;
             const nodes = Array.from({length:cols*rows},(_,i) => ({
                 x:map.x + (1 + i%cols)*map.tilewidth, y:map.y + (1 + Math.floor(i/cols))*map.tileheight,
                 i, neighbors:[]
@@ -101,7 +126,7 @@ async function exerciseWeapon(page, item, onEquipped, onTrace) {
                     p.neighbors.push(q.i); q.neighbors.push(p.i);
                 }
             }
-            grid = {map,nodes}; return grid;
+            grid = {map,puid:map.puid,tiles:fingerprint,nodes}; return grid;
         }
         function pathTo(actor,actorType,drop,candidates) {
             const {map,nodes} = maze();
@@ -109,6 +134,9 @@ async function exerciseWeapon(page, item, onEquipped, onTrace) {
             const start = nearest(actor), goal = nearest(drop);
             const other = tank(actorType === 0 ? 9 : 0);
             const blocked = new Set(candidates.filter(p => p !== drop).map(p => nearest(p).i));
+            // Two original drops can share a cell. It remains possible to drive
+            // there; the collision and actual equipped animation determine the result.
+            blocked.delete(goal.i);
             if (other && distance(actor,other) > 25) blocked.add(nearest(other).i);
             const previous = new Map([[start.i,null]]), queue = [start.i];
             for (let j = 0; j < queue.length && !previous.has(goal.i); j++) {
@@ -132,7 +160,9 @@ async function exerciseWeapon(page, item, onEquipped, onTrace) {
             if (trace.equipped) return {equipped:true};
             const shooter = tank(tankType), helper = tank(helperType);
             const drops = types[46].instances;
-            if (!shooter || !helper || !maze() || rt.running_layout?.name !== '2 Player') return wait(320);
+            if (!shooter || !helper || rt.running_layout?.name !== '2 Player' || !maze()) return wait(320);
+            round.lastObserved = {tick:rt.tickcount,shooter:snapshot(shooter),helper:snapshot(helper),
+                drops:drops.map(o => ({uid:o.uid,frame:o.cur_frame,x:o.x,y:o.y}))};
             const desired = drops.filter(o => o.cur_frame === frame);
             const needReset = shooter.cur_animation.name !== 'Default';
             const problemDrops = drops.filter(o => o.cur_frame !== frame);
@@ -168,6 +198,8 @@ async function exerciseWeapon(page, item, onEquipped, onTrace) {
                 progress = {uid:actor.uid,x:actor.x,y:actor.y,at:Date.now()};
             } else if (Date.now()-progress.at > 3200) {
                 // Back out of a corner or of contact with the other tank and choose a new path.
+                round.recoveries.push({tick:rt.tickcount,type:actorType,tank:snapshot(actor),drop:route.drop,
+                    waypoint:{x:next.x,y:next.y}});
                 route = progress = null;
                 return {key:controls.down,ms:200};
             }
@@ -178,8 +210,10 @@ async function exerciseWeapon(page, item, onEquipped, onTrace) {
         }
         window.naturalWeaponTrial = {
             name, trace, plan, stop() {
+                finishRound();
                 rt.untick2Me(observer); rt.removeDestroyCallback(destroyed);
                 window.removeEventListener('keydown',keydown,true);
+                window.removeEventListener('keyup',keyup,true);
             }
         };
         sample();
@@ -203,7 +237,7 @@ async function exerciseWeapon(page, item, onEquipped, onTrace) {
         await page.keyboard.press(key,{delay:90});
         await page.waitForFunction(() => Boolean(window.naturalWeaponTrial.trace.shot),undefined,{timeout:4000});
         const trace = await page.evaluate(() => window.naturalWeaponTrial.trace);
-        if (trace.presses !== 1 || trace.collected !== 1 || trace.press.tank.uid !== trace.removed.tank.uid ||
+        if (trace.presses !== 1 || trace.collected !== 1 || trace.press.tank.puid !== trace.removed.tank.puid ||
             trace.shot.uid < trace.press.minimumUid || trace.shot.owner !== trace.expectedPlayer)
             throw Error('Expected one trusted fire press from the tank that collected the natural pickup');
         return {weapon:name,pickupId:trace.pickup.uid,equipped:true,key,projectileUid:trace.shot.uid,projectile:trace.shot.uid,trace};
