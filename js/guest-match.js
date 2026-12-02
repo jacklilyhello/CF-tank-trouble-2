@@ -104,8 +104,10 @@
       });
     });
 
+    // Construct clears its numeric object-reference table after loading. The
+    // compiled actions still reference the live system action used to spawn a shot.
     for (const action of Object.values(rt.actsBySid)) {
-      if (!['1 Player Sheet','Common'].includes(action.sheet.name) || action.func !== rt.GetObjectReference(105)) continue;
+      if (!['1 Player Sheet','Common'].includes(action.sheet.name) || action.func !== rt.system.acts.CreateObject) continue;
       const kind = types.indexOf(action.parameters[0]?.object);
       if (![48,49,50,54,55,56,58,202].includes(kind)) continue;
       observe(action,false,match => {
