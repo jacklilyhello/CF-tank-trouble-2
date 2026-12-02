@@ -1,20 +1,20 @@
 const { exerciseWeapon } = require('./weapon-trial.cjs');
+const { featureTrial } = require('./menu-trial.cjs');
 
 function validateConfiguration(target, commit, scene) {
     const host = new URL(target).host;
-    const approved = host === 'tank-trouble-2-game.lilyya.workers.dev' || host === 'game6.lily.lat' ||
-        /^[a-z0-9-]+-tank-trouble-2-game\.lilyya\.workers\.dev$/.test(host);
+    const approved = /^[a-z0-9-]+-tank-trouble-2-game\.lilyya\.workers\.dev$/.test(host);
     if (!approved || target !== 'https://' + host + '/') throw Error('Use the root HTTPS URL of an authorized game host');
     if (!/^[a-f0-9]{40}$/.test(commit) || /^0{40}$/.test(commit)) throw Error('Expected the full PR or production reference commit SHA');
-    if (!/^(services|[1-4]p|mine|missile|regression|missile-3|controls)$/.test(scene)) throw Error('Invalid scene');
+    if (!/^(services|[1-4]p|mine|missile|regression|missile-3|controls|menu|keys|visitors|real)$/.test(scene)) throw Error('Invalid scene');
 }
 
-async function runStudioScene(page, TARGET, COMMIT, SCENE, SCREENSHOTS, exerciseWeapon) {
+async function runStudioScene(page, TARGET, COMMIT, SCENE, SCREENSHOTS, exerciseWeapon, featureTrial, browser, environment) {
     const url = new URL(TARGET);
     const host = url.host;
     const out = { scene: SCENE, target: TARGET, expected: COMMIT, started: new Date().toISOString(), passed: false,
         http: [], websockets: [], forbidden: [], consoleErrors: [], pageErrors: [], failed: [], screenshots: [],
-        untested: ['real account login', 'cross-device multiplayer', 'STUN negotiation'] };
+        environment: environment || 'Cloudflare Browser Run Chromium' };
     const check = (ok, why) => { if (!ok) throw Error(why); };
     const clean = value => String(value).replace(/(?:https?|wss?):\/\/[^\s)]+/g, s => {
         try { return address(s)?.path || '[URL]'; } catch { return '[URL]'; }
@@ -47,7 +47,7 @@ async function runStudioScene(page, TARGET, COMMIT, SCENE, SCREENSHOTS, exercise
             out.forbidden.push('Firebase statistics message');
         }
     }
-    context.on('request', r => {
+    page.on('request', r => {
         const a = address(r.url()); if (!a) return;
         inspect(a);
         const row = { method: r.method(), path: a.path, type: r.resourceType() };
@@ -60,11 +60,11 @@ async function runStudioScene(page, TARGET, COMMIT, SCENE, SCREENSHOTS, exercise
             }
         }
     });
-    context.on('response', r => {
+    page.on('response', r => {
         const row = byRequest.get(r.request()); if (row) row.status = r.status();
-        if (r.url() === 'https://challenges.cloudflare.com/turnstile/v0/api.js') out.turnstileHTTP = r.status();
+        if (r.url().split('?')[0] === 'https://challenges.cloudflare.com/turnstile/v0/api.js') out.turnstileHTTP = r.status();
     });
-    context.on('requestfailed', r => { const a = address(r.url()); if (a) out.failed.push({ path: a.path, reason: clean(r.failure()?.errorText) }); });
+    page.on('requestfailed', r => { const a = address(r.url()); if (a) out.failed.push({ path: a.path, reason: clean(r.failure()?.errorText) }); });
     page.on('websocket', ws => {
         const a = address(ws.url()); if (!a) return;
         out.websockets.push(a.path); inspect(a);
@@ -88,7 +88,8 @@ async function runStudioScene(page, TARGET, COMMIT, SCENE, SCREENSHOTS, exercise
         const keypad = code >= 96 && code <= 105;
         const named = { 17: 'Control', 37: 'ArrowLeft', 38: 'ArrowUp', 39: 'ArrowRight', 40: 'ArrowDown', 46: 'Delete' };
         const k = keypad ? String(code - 96) : named[code] || String.fromCharCode(code).toLowerCase();
-        const physical = keypad ? 'Numpad' + k : (code === 17 ? 'ControlLeft' : named[code] || 'Key' + k.toUpperCase());
+        const physical = keypad ? 'Numpad' + k : code >= 48 && code <= 57 ? 'Digit' + k
+            : (code === 17 ? 'ControlLeft' : named[code] || 'Key' + k.toUpperCase());
         await cdp.send('Input.dispatchKeyEvent', { type: down ? 'rawKeyDown' : 'keyUp', key: k, code: physical,
             windowsVirtualKeyCode: code, nativeVirtualKeyCode: code, location: keypad ? 3 : 0, isKeypad: keypad });
     }
@@ -97,7 +98,7 @@ async function runStudioScene(page, TARGET, COMMIT, SCENE, SCREENSHOTS, exercise
         await page.waitForTimeout(duration);
         await Promise.all(codes.map(code => key(code, false)));
     }
-    async function enter(count) {
+    async function selectMode(count) {
         const match = count + ' Player';
         const point = await page.evaluate(label => {
             const rt = window.cr_getC2Runtime();
@@ -107,14 +108,32 @@ async function runStudioScene(page, TARGET, COMMIT, SCENE, SCREENSHOTS, exercise
             const box = rt.canvas.getBoundingClientRect();
             return [box.left + b.layer.layerToCanvas(x, y, true) / rt.devicePixelRatio, box.top + b.layer.layerToCanvas(x, y, false) / rt.devicePixelRatio];
         }, match);
-        for (let i = 0; i < 8; i++) {
-            await page.touchscreen.tap(...point);
-            try { await layout(match + ' Control', 1200); break; } catch (e) { if (i === 7) throw e; }
+        for (let attempt = 0; attempt < 6; attempt++) {
+            if (SCENE === 'menu') await page.mouse.click(...point);
+            else await page.touchscreen.tap(...point);
+            try {
+                await page.waitForFunction(() => document.querySelector('#game-panel').dataset.view === 'verify' ||
+                    window.cr_getC2Runtime().running_layout.name.endsWith(' Control'), undefined, {timeout:900});
+                return;
+            } catch (error) {
+                if (attempt === 5) throw error;
+            }
         }
+    }
+    async function enter(count, onReady, stopAtReady = false) {
+        const match = count + ' Player';
+        const response = page.waitForResponse(r => new URL(r.url()).pathname === '/api/matches' && r.request().method() === 'POST', { timeout: 45000 });
+        const [verified] = await Promise.all([response, selectMode(count)]);
+        check(verified.ok(), 'Match verification failed (HTTP ' + verified.status() + ')');
+        await layout(match + ' Control', 12000);
         out.bindings = await page.evaluate(n => Array.from({ length: n }, (_, i) => {
             const val = k => window.cr_getC2Runtime().all_global_vars.find(v => v.name === `P${i+1}${k}_`).getValue();
-            return { fire: val('Fire'), up: val('Up'), down: val('Down'), right: val('Right') };
+            return { fire: val('Fire'), up: val('Up'), down: val('Down'), left: val('Left'), right: val('Right') };
         }), count);
+        if (onReady) await onReady();
+        if (stopAtReady) return;
+        // Explicitly observe the four-player default order before sending normal ready keys.
+        if (count === 4 && !onReady) check(out.bindings[2].fire === 96 && out.bindings[3].fire === 89, 'Unexpected P3/P4 default ready key');
         for (const p of out.bindings) await press([p.fire], 90);
         await layout(match, 12000);
         await page.waitForFunction(() => window.cr_getC2Runtime().types_by_index[0].instances.length > 0);
@@ -205,7 +224,8 @@ async function runStudioScene(page, TARGET, COMMIT, SCENE, SCREENSHOTS, exercise
             fixture: 'One fixed pickup at tank center; original collision and one native fire key' };
     }
     try {
-        const res = await page.goto(TARGET, { waitUntil: 'domcontentloaded', timeout: 20000 });
+        const verification = SCENE === 'real' ? '' : '?verification=test';
+        const res = await page.goto(TARGET + verification, { waitUntil: 'domcontentloaded', timeout: 20000 });
         out.finalHost = new URL(page.url()).host; out.status = res.status();
         check(out.finalHost === host && out.status === 200, 'Wrong game host or HTTP status');
         out.version = await page.evaluate(async () => {
@@ -214,7 +234,19 @@ async function runStudioScene(page, TARGET, COMMIT, SCENE, SCREENSHOTS, exercise
         });
         check(out.version.status === 200 && out.version.commit === COMMIT, 'Version mismatch');
         await layout('Menu', 25000);
-        if (SCENE === 'services') {
+        out.credentialType = await page.evaluate(async () => {
+            const response = await fetch('/api/config' + location.search, {cache:'no-store', redirect:'error'});
+            if (!response.ok) return 'unavailable (HTTP ' + response.status + ')';
+            const config = await response.json();
+            if (typeof config.test !== 'boolean') throw Error('Unidentified credential type');
+            return config.test ? 'official Turnstile test widget' : 'project Turnstile widget';
+        });
+        if (SCENE === 'real') {
+            check(out.credentialType === 'project Turnstile widget', 'Real project widget unavailable');
+            await enter(1);
+        } else if (['menu','keys','visitors'].includes(SCENE)) {
+            await featureTrial({ browser, page, out, scene: SCENE, check, snap, layout, selectMode, enter, drive, press, target: TARGET });
+        } else if (SCENE === 'services') {
             out.title = await page.title(); out.author = await page.locator('meta[name="author"]').getAttribute('content');
             check(out.title === 'Tank Trouble 2 - Play Online' && out.author === '𝒍𝒊𝒍𝒚', 'Menu identity mismatch');
             const keys = ['csi/rate','gen204logger/rate','report/rate','debug/reportExceptionRate','signInDeprecation/rate'];
@@ -231,7 +263,7 @@ async function runStudioScene(page, TARGET, COMMIT, SCENE, SCREENSHOTS, exercise
             if (SCENE.endsWith('p')) await drive(count); else await special(SCENE === 'mine');
         }
         check(!out.forbidden.length, 'Unexpected statistics or external request');
-        check(!out.http.some(r => r.path.startsWith(TARGET) && r.status >= 400), 'Failed same-origin resource');
+        check(!out.http.some(r => r.path.startsWith(TARGET) && !r.path.startsWith(TARGET + 'api/') && r.status >= 400), 'Failed same-origin resource');
         check(!out.failed.some(r => r.path.startsWith(TARGET) && !r.reason.includes('ERR_ABORTED')), 'Failed same-origin load');
         check(!out.pageErrors.some(s => !s.includes('screen.orientation.lock()')), 'Unexpected page exception');
         out.passed = true;
@@ -245,7 +277,7 @@ async function runStudioScene(page, TARGET, COMMIT, SCENE, SCREENSHOTS, exercise
 
 // This orchestrator is also embedded in the Studio expression. Everything it uses is
 // supplied explicitly, so the resulting script needs only the remote Playwright API.
-async function runProgram({ browser }, config, sceneRunner, weaponTrial) {
+async function runProgram({ browser }, config, sceneRunner, weaponTrial, featureTrial) {
     const missiles = ['missile', 'missile', 'missile'];
     const controls = ['mine', '1p', '2p', '3p', '4p'];
     const suites = { 'missile-3': missiles, controls, regression: [...missiles, ...controls] };
@@ -258,7 +290,7 @@ async function runProgram({ browser }, config, sceneRunner, weaponTrial) {
         try {
             context = await browser.newContext({ viewport: { width: 965, height: 644 }, hasTouch: true });
             const page = await context.newPage();
-            result = await sceneRunner(page, config.target, config.commit, scene, config.screenshots, weaponTrial);
+            result = await sceneRunner(page, config.target, config.commit, scene, config.screenshots, weaponTrial, featureTrial, browser, config.environment);
         } catch (e) {
             result = { scene, started, finished: new Date().toISOString(), passed: false, error: 'Scene setup or execution failed: ' + e.name };
         } finally {
@@ -281,19 +313,20 @@ function renderStudio(target, commit, scene, screenshots = !['regression', 'miss
     return [
         'async (args) => {',
         exerciseWeapon.toString(),
+        featureTrial.toString(),
         runStudioScene.toString(),
         runProgram.toString(),
-        'return await runProgram(args, ' + config + ', runStudioScene, exerciseWeapon);',
+        'return await runProgram(args, ' + config + ', runStudioScene, exerciseWeapon, featureTrial);',
         '}'
     ].join('\n');
 }
 
-module.exports = { runStudioScene, renderStudio };
+module.exports = { runProgram, runStudioScene, renderStudio };
 if (require.main === module) {
     try {
         const [target, commit, scene, flag, ...extra] = process.argv.slice(2);
         if (!target || !commit || !scene || extra.length || (flag && !['--screenshots', '--no-screenshots'].includes(flag))) {
-            throw Error('Usage: node .github/browser-studio.js <HTTPS-root-URL> <full-SHA> <services|1p|2p|3p|4p|mine|missile|regression|missile-3|controls> [--screenshots|--no-screenshots]');
+            throw Error('Usage: node .github/browser-studio.js <HTTPS-root-URL> <full-SHA> <services|1p|2p|3p|4p|mine|missile|regression|missile-3|controls|menu|keys|visitors|real> [--screenshots|--no-screenshots]');
         }
         const screenshots = flag ? flag === '--screenshots' : undefined;
         process.stdout.write(renderStudio(target, commit, scene, screenshots) + '\n');

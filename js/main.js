@@ -24,7 +24,7 @@
     function updateVisibility() {
         var hidden = document.hidden || document.mozHidden ||
             document.webkitHidden || document.msHidden;
-        cr_setSuspended(Boolean(hidden));
+        cr_setSuspended(Boolean(hidden) || window.TankShell.hasPanel());
     }
 
     ["visibilitychange", "mozvisibilitychange", "webkitvisibilitychange",

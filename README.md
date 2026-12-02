@@ -1,9 +1,17 @@
 # CF-tank-trouble-2
 game name tank trouble 2 to cloudflare
 
-This repository contains the static browser release of Tank Trouble 2 V10.9. Serve the root over HTTP or HTTPS and open `index.html`. Choose a local mode for one to four players and check its controls before entering the maze.
+This repository contains the browser release of Tank Trouble 2 V10.9. The menu, four-player keyboard settings and public leaderboard are available before starting a match. Choosing a mode starts a Turnstile check. Press each player's configured fire key to ready up. The settings panel shows the game version, while `/version.json` identifies the deployed Git commit.
 
-The page is published by [𝒍𝒊𝒍𝒚](https://www.lily.lat/). Its entry point loads the Cloudflare Turnstile client script asynchronously. This PR includes the script-loading stage only. Enforcing a challenge on a future protected endpoint requires a sitekey and server-side token validation.
+The page is published by [𝒍𝒊𝒍𝒚](https://www.lily.lat/).
+
+## Match service
+
+The project Worker serves `/api/*` and delegates game files to Workers Static Assets. It verifies Turnstile through Siteverify and ties each limited-duration match to a guest cookie, hostname and player count. An anonymous guest keeps the same leaderboard identity across visits on the same hostname while the cookie is present. Each settled human win in the original solo mode adds one point.
+
+The `DB` binding uses the project's `tank-trouble-2-game` D1 database. Apply the SQL migrations under `migrations/` to this database before serving the API. The runtime chooses the production or preview leaderboard from the request hostname. The widget's public key is configured as `TURNSTILE_SITE_KEY`. Set `TURNSTILE_SECRET` in Cloudflare Secrets for the intended environment and authorize its exact hostnames on the widget.
+
+Cloud acceptance can use the named preview with `?verification=test` when its separate `PREVIEW_TURNSTILE_TEST_SECRET` holds the official Cloudflare test secret. This uses a separate guest cookie and score namespace. Ordinary preview visits use the project's real widget.
 
 ## Game assets
 

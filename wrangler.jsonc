@@ -1,11 +1,35 @@
 {
   "name": "tank-trouble-2-game",
+  "main": "worker/index.mjs",
   "compatibility_date": "2026-06-01",
   "workers_dev": true,
   "preview_urls": true,
-  "previews": {},
+  "vars": {
+    "TURNSTILE_SITE_KEY": "0x4AAAAAAGcLYlE-QHI7stS7"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "tank-trouble-2-game",
+      "database_id": "53cdfda7-8587-4d67-98e0-63cb7959128f"
+    }
+  ],
+  "previews": {
+    "vars": {
+      "TURNSTILE_SITE_KEY": "0x4AAAAAAGcLYlE-QHI7stS7"
+    },
+    "d1_databases": [
+      {
+        "binding": "DB",
+        "database_name": "tank-trouble-2-game",
+        "database_id": "53cdfda7-8587-4d67-98e0-63cb7959128f"
+      }
+    ]
+  },
   "assets": {
     "directory": "./dist",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*"],
     "html_handling": "none",
     "not_found_handling": "404-page"
   }

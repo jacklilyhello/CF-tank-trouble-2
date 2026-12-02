@@ -96,6 +96,7 @@
         href="icon-256.png"
     >
     <link rel="stylesheet" href="css/animate.min.css">
+    <link rel="stylesheet" href="css/game-shell.css">
     <script
         src="https://challenges.cloudflare.com/turnstile/v0/api.js"
         async
@@ -128,12 +129,14 @@
     </style>
 </head>
 <body>
+    <main id="game-shell">
     <div id="c2canvasdiv">
         <canvas
             id="c2canvas"
             width="965"
             height="644"
             aria-label="Tank Trouble 2 game"
+            tabindex="-1"
         >
             <p>
                 Your browser needs HTML5 canvas support to run Tank Trouble 2.
@@ -142,8 +145,55 @@
         </canvas>
     </div>
 
+    <div id="game-ui" lang="zh-CN" hidden>
+        <a id="game-home" href="https://www.lily.lat/" target="_blank" rel="noopener noreferrer" aria-label="𝒍𝒊𝒍𝒚 个人主页">𝒍𝒊𝒍𝒚</a>
+        <button id="game-help" class="corner" type="button">帮助与设置</button>
+        <button id="game-back" class="corner" type="button">返回</button>
+        <div class="game-tools">
+            <button id="game-fullscreen" class="corner" type="button" aria-pressed="false">全屏</button>
+            <button id="game-ranking" class="corner" type="button">排行榜</button>
+        </div>
+        <p id="game-notice" role="status"></p>
+        <div id="game-panel" hidden>
+            <section class="game-dialog" role="dialog" aria-labelledby="panel-title" tabindex="-1">
+                <header class="dialog-header">
+                    <h2 id="panel-title"></h2>
+                    <a id="game-version" href="https://github.com/jacklilyhello/CF-tank-trouble-2/" target="_blank" rel="noopener noreferrer"></a>
+                </header>
+                <div id="settings-view" hidden>
+                    <p>点击要更改的动作，再按新键。Esc 可取消选键。</p>
+                    <div id="key-groups"></div>
+                </div>
+                <div id="verify-view" hidden>
+                    <p id="verify-mode"></p>
+                    <div id="turnstile-widget"></div>
+                </div>
+                <div id="ranking-view" hidden>
+                    <p>按单人模式击败电脑的累计得分排名。</p>
+                    <table id="ranking-table" hidden>
+                        <thead><tr><th scope="col">排名</th><th scope="col">游客</th><th scope="col">得分</th></tr></thead>
+                        <tbody id="ranking-rows"></tbody>
+                    </table>
+                </div>
+                <p id="panel-status" role="status" aria-live="polite"></p>
+                <footer class="dialog-actions" id="settings-actions" hidden>
+                    <button id="keys-default" type="button">恢复默认</button>
+                    <button id="keys-cancel" type="button">取消</button>
+                    <button id="keys-save" class="primary" type="button">保存</button>
+                </footer>
+                <button id="verify-retry" type="button" hidden>重新验证</button>
+                <button id="ranking-retry" type="button" hidden>重试</button>
+                <button id="ranking-more" type="button" hidden>更多</button>
+            </section>
+        </div>
+    </div>
+    </main>
+
     <script src="js/eb14e23ad0e87289c77974272595d71e7b61790f.js"></script>
     <script src="js/c2runtime.js"></script>
+    <script src="js/guest-match.js"></script>
+    <script src="js/game-controls.js"></script>
+    <script src="js/game-shell.js"></script>
     <script src="js/main.js"></script>
 
     <article hidden class="seo-generated-content" aria-labelledby="game-guide">
@@ -225,7 +275,7 @@
                         <th scope="row">Arrow keys in four-player mode</th>
                         <td>Up and Down</td>
                         <td>Left and Right</td>
-                        <td>Delete</td>
+                        <td>Ctrl</td>
                     </tr>
                     <tr>
                         <th scope="row">Left letter keys</th>

@@ -5,7 +5,7 @@ const path = require('node:path');
 const { contentTypes, gameFiles, productionReference, referenceManifest, sha256 } = require('./game-reference.cjs');
 
 const sites = {
-    preview: 'https://migrate-cloudflare-game-tank-trouble-2-game.lilyya.workers.dev',
+    preview: null,
     domain: 'https://game6.lily.lat',
 };
 const repository = 'jacklilyhello/CF-tank-trouble-2';
@@ -14,8 +14,8 @@ function readPreviewTarget(event) {
     const line = event.pull_request?.body?.match(/^Preview URL: (https:\/\/\S+)[ \t]*\r?$/m);
     const address = event.inputs?.preview_url ?? line?.[1];
     assert.ok(typeof address === 'string' &&
-        /^https:\/\/(?:(?:[a-z0-9-]+-)?tank-trouble-2-game\.lilyya\.workers\.dev|game6\.lily\.lat)\/?$/.test(address),
-        'Supply an authorized HTTPS root URL.');
+        /^https:\/\/[a-z0-9][a-z0-9-]*-tank-trouble-2-game\.lilyya\.workers\.dev\/?$/.test(address),
+        'Supply this Worker’s non-production preview root URL.');
     return new URL(address);
 }
 
@@ -61,7 +61,7 @@ function isChallengeCandidate(row) {
 }
 
 // A completed build can reach an edge before all requests at that edge see the new alias.
-// Record readiness separately. The subsequent 152 observations run once and keep their own verdicts.
+// Record readiness separately. The subsequent asset observations run once and keep their own verdicts.
 async function waitForPreview(site, manifest, directory) {
     const readings = [];
     let consecutive = 0;
@@ -70,9 +70,8 @@ async function waitForPreview(site, manifest, directory) {
         readings.push(row);
         save(directory, 'preview-readiness.json', readings);
         console.log('Preview readiness', row.status, row.liveCommit, row.cloudflareRay);
-        assert.ok(!row.error && row.status === 200 && !row.cfMitigated && /^[a-f0-9]{40}$/.test(row.liveCommit),
-            'Invalid preview readiness response; see preview-readiness.json');
-        consecutive = row.liveCommit === manifest.commit ? consecutive + 1 : 0;
+        const valid = !row.error && row.status === 200 && !row.cfMitigated && row.liveCommit === manifest.commit;
+        consecutive = valid ? consecutive + 1 : 0;
         if (consecutive === 3) return;
         if (poll < 23) await new Promise(resolve => setTimeout(resolve, 5000));
     }
@@ -161,6 +160,7 @@ async function main() {
     assert.equal(execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(), pr.head.sha);
     const group = process.env.HTTP_GROUP;
     assert.ok(Object.hasOwn(sites, group));
+    if (group === 'preview') sites.preview = readPreviewTarget(event).origin;
     const commit = group === 'preview' ? pr.head.sha : productionReference;
     const manifest = referenceManifest(commit);
     const directory = process.env.EVIDENCE_DIR;

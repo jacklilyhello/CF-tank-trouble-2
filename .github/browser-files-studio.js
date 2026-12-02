@@ -9,8 +9,8 @@ async function inspectFiles(browser, site, reference) {
         throw new Error('Expected the HTTPS root URL of this game.');
     }
     if (reference.schemaVersion !== 1 || !/^[a-f0-9]{40}$/.test(reference.commit) ||
-        !Array.isArray(reference.checks) || reference.checks.length !== 152) {
-        throw new Error('Expected the Git reference manifest containing the full deployed commit and all 152 checks.');
+        !Array.isArray(reference.checks) || reference.checks.length < 152) {
+        throw new Error('Expected the Git reference manifest containing the full deployed commit and the complete static inventory.');
     }
     const checks = reference.checks;
     if (checks[0].kind !== 'version' || checks[1].pathname !== '/' || checks.at(-1).kind !== 'version' ||
