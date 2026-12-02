@@ -1,15 +1,17 @@
-async ({ page, browser }) => {
-    const TARGET = 'https://migrate-cloudflare-game-tank-trouble-2-game.lilyya.workers.dev/';
-    const COMMIT = '0000000000000000000000000000000000000000'; // Replace with the PR head before submitting to Studio.
-    const SCENE = 'services'; // services, 1p, 2p, 3p, 4p, mine, missile
-    const SCREENSHOTS = true; // Set false for a smaller JSON response without JPEG data.
-    const url = new URL(TARGET);
-    const host = url.host;
+const { exerciseWeapon } = require('./weapon-trial.cjs');
+
+function validateConfiguration(target, commit, scene) {
+    const host = new URL(target).host;
     const approved = host === 'tank-trouble-2-game.lilyya.workers.dev' || host === 'game6.lily.lat' ||
         /^[a-z0-9-]+-tank-trouble-2-game\.lilyya\.workers\.dev$/.test(host);
-    if (!approved || TARGET !== 'https://' + host + '/') throw Error('Use the root HTTPS URL of an authorized game host');
-    if (!/^[a-f0-9]{40}$/.test(COMMIT) || /^0{40}$/.test(COMMIT)) throw Error('Replace the zero placeholder with the expected full commit SHA');
-    if (!/^(services|[1-4]p|mine|missile)$/.test(SCENE)) throw Error('Invalid scene');
+    if (!approved || target !== 'https://' + host + '/') throw Error('Use the root HTTPS URL of an authorized game host');
+    if (!/^[a-f0-9]{40}$/.test(commit) || /^0{40}$/.test(commit)) throw Error('Expected the full PR or production reference commit SHA');
+    if (!/^(services|[1-4]p|mine|missile|regression|missile-3|controls)$/.test(scene)) throw Error('Invalid scene');
+}
+
+async function runStudioScene(page, TARGET, COMMIT, SCENE, SCREENSHOTS, exerciseWeapon) {
+    const url = new URL(TARGET);
+    const host = url.host;
     const out = { scene: SCENE, target: TARGET, expected: COMMIT, started: new Date().toISOString(), passed: false,
         http: [], websockets: [], forbidden: [], consoleErrors: [], pageErrors: [], failed: [], screenshots: [],
         untested: ['real account login', 'cross-device multiplayer', 'STUN negotiation'] };
@@ -17,8 +19,7 @@ async ({ page, browser }) => {
     const clean = value => String(value).replace(/(?:https?|wss?):\/\/[^\s)]+/g, s => {
         try { return address(s)?.path || '[URL]'; } catch { return '[URL]'; }
     }).replace(/[a-z0-9_.=-]{32,}/gi, '[redacted]').slice(0, 240);
-    const context = await browser.newContext({ viewport: { width: 965, height: 644 }, hasTouch: true });
-    page = await context.newPage(); // A new cookie jar, storage and browser cache for every scene.
+    const context = page.context();
     page.setDefaultTimeout(12000);
     const byRequest = new Map();
     const allowedHosts = ['challenges.cloudflare.com', 'apis.google.com', 'accounts.google.com', 'www.googleapis.com', 'content.googleapis.com', 'games.googleapis.com', 'fiery-heat-3296.firebaseio.com', 'auth.firebase.com', 'multiplayer.scirra.com'];
@@ -126,9 +127,9 @@ async ({ page, browser }) => {
         });
         check(out.map.populated > 0, 'No occupied maze tiles');
     }
-    async function watchProjectiles(typeIndex, fireKeys) {
-        await page.evaluate(({ typeIndex, fireKeys }) => {
-            const rt = window.cr_getC2Runtime(), type = rt.types_by_index[typeIndex];
+    async function watchBullets(fireKeys) {
+        await page.evaluate(fireKeys => {
+            const rt = window.cr_getC2Runtime(), type = rt.types_by_index[49];
             const minimumUid = fireKeys.map(() => null);
             const shots = window.studioShots = fireKeys.map(() => null);
             function keydown(event) {
@@ -137,10 +138,8 @@ async ({ page, browser }) => {
             }
             function observe(instance, source) {
                 if (instance.type !== type) return;
-                // Default rounds carry their original player number. Each special-weapon
-                // scene has one equipped tank and sends only that player's fire key.
-                const owner = typeIndex === 49 ? instance.instance_vars[1] : null;
-                const index = typeIndex === 49 ? owner - 1 : 0;
+                const owner = instance.instance_vars[1];
+                const index = owner - 1;
                 if (minimumUid[index] == null || instance.uid < minimumUid[index] || shots[index]) return;
                 shots[index] = { uid: instance.uid, owner, x: instance.x, y: instance.y, source };
             }
@@ -159,7 +158,7 @@ async ({ page, browser }) => {
                 rt.untick2Me(listener);
                 rt.removeDestroyCallback(onDestroy);
             };
-        }, { typeIndex, fireKeys });
+        }, fireKeys);
     }
     async function drive(count) {
         await page.evaluate(n => {
@@ -185,7 +184,7 @@ async ({ page, browser }) => {
             if (out.players.every(p => p.moved > 1 && p.turned > .01)) break;
         }
         check(out.players.every(p => p.moved > 1 && p.turned > .01), 'Movement or steering missing');
-        await watchProjectiles(49, out.bindings.map(p => p.fire));
+        await watchBullets(out.bindings.map(p => p.fire));
         // Send native fire presses together while every player still has a live tank.
         // The observer retains a shot even if it rebounds and vanishes before keyUp.
         const deadline = Date.now() + 15000;
@@ -198,29 +197,12 @@ async ({ page, browser }) => {
         check(out.players.every(p => p.bullet), 'Fresh owner-attributed bullet missing');
     }
     async function special(mine) {
-        const item = mine ? { tank: 0, frame: 5, name: 'Mines', type: 48, key: 'm' } : { tank: 9, frame: 3, name: 'HomingMissile', type: 54, key: 'q' };
-        const id = await page.evaluate(i => {
-            const rt = window.cr_getC2Runtime(), t = rt.types_by_index[i.tank].instances[0];
-            const pickup = rt.createInstance(rt.types_by_index[46], t.layer, t.x, t.y);
-            pickup.type.plugin.acts.SetAnimFrame.call(pickup, i.frame); pickup.type.plugin.acts.StopAnim.call(pickup);
-            return pickup.uid;
-        }, item);
-        out.weapon = { ...item, pickup: id, fixture: 'Only item type and item position on tank are fixed' };
-        await page.waitForFunction(({ item, id }) => {
-            const rt = window.cr_getC2Runtime();
-            return !rt.getObjectByUID(id) && rt.types_by_index[item.tank].instances[0]?.cur_animation.name === item.name;
-        }, { item, id });
-        out.weapon.equipped = true;
-        await snap('equipped');
-        await watchProjectiles(item.type, [item.key.toUpperCase().charCodeAt(0)]);
-        const deadline = Date.now() + 15000;
-        do {
-            await page.keyboard.press(item.key, { delay: 90 });
-            const shot = await page.evaluate(() => window.studioShots[0]);
-            if (shot) { out.weapon.projectile = shot.uid; out.weapon.observation = shot.source; break; }
-            await page.waitForTimeout(180);
-        } while (Date.now() < deadline);
-        check(Number.isInteger(out.weapon.projectile), 'Fresh equipped weapon projectile missing');
+        const item = mine ? { tankType: 0, frame: 5, name: 'Mines', projectile: 48, key: 'm' }
+            : { tankType: 9, frame: 3, name: 'HomingMissile', projectile: 54, key: 'q' };
+        const result = await exerciseWeapon(page, item, () => snap('equipped'), trace => { out.weaponTrial = trace; });
+        out.weapon = { ...item, equipped: result.equipped, pickup: result.pickupId, projectile: result.projectileUid,
+            observation: result.trace.shot.source, owner: result.trace.shot.owner,
+            fixture: 'One fixed pickup at tank center; original collision and one native fire key' };
     }
     try {
         const res = await page.goto(TARGET, { waitUntil: 'domcontentloaded', timeout: 20000 });
@@ -258,6 +240,62 @@ async ({ page, browser }) => {
     out.externalHosts = [...new Set(out.http.map(r => new URL(r.path).host).filter(x => x !== host))].sort();
     out.finished = new Date().toISOString();
     await page.evaluate(() => window.studioStopWatch?.()).catch(() => {});
-    await context.close();
     return out;
+}
+
+// This orchestrator is also embedded in the Studio expression. Everything it uses is
+// supplied explicitly, so the resulting script needs only the remote Playwright API.
+async function runProgram({ browser }, config, sceneRunner, weaponTrial) {
+    const missiles = ['missile', 'missile', 'missile'];
+    const controls = ['mine', '1p', '2p', '3p', '4p'];
+    const suites = { 'missile-3': missiles, controls, regression: [...missiles, ...controls] };
+    const suite = suites[config.scene];
+    const scenes = suite || [config.scene];
+    const trials = [];
+    for (const scene of scenes) {
+        const started = new Date().toISOString();
+        let context, result;
+        try {
+            context = await browser.newContext({ viewport: { width: 965, height: 644 }, hasTouch: true });
+            const page = await context.newPage();
+            result = await sceneRunner(page, config.target, config.commit, scene, config.screenshots, weaponTrial);
+        } catch (e) {
+            result = { scene, started, finished: new Date().toISOString(), passed: false, error: 'Scene setup or execution failed: ' + e.name };
+        } finally {
+            if (context) {
+                try { await context.close(); }
+                catch (e) { result.passed = false; result.closeError = e.name; }
+            }
+        }
+        result.trial = trials.length + 1;
+        result.coldContext = true;
+        trials.push(result);
+    }
+    if (!suite) return trials[0];
+    return { scene: config.scene, target: config.target, expected: config.commit, passed: trials.every(r => r.passed), trials };
+}
+
+function renderStudio(target, commit, scene, screenshots = !['regression', 'missile-3', 'controls'].includes(scene)) {
+    validateConfiguration(target, commit, scene);
+    const config = JSON.stringify({ target, commit, scene, screenshots });
+    return [
+        'async (args) => {',
+        exerciseWeapon.toString(),
+        runStudioScene.toString(),
+        runProgram.toString(),
+        'return await runProgram(args, ' + config + ', runStudioScene, exerciseWeapon);',
+        '}'
+    ].join('\n');
+}
+
+module.exports = { runStudioScene, renderStudio };
+if (require.main === module) {
+    try {
+        const [target, commit, scene, flag, ...extra] = process.argv.slice(2);
+        if (!target || !commit || !scene || extra.length || (flag && !['--screenshots', '--no-screenshots'].includes(flag))) {
+            throw Error('Usage: node .github/browser-studio.js <HTTPS-root-URL> <full-SHA> <services|1p|2p|3p|4p|mine|missile|regression|missile-3|controls> [--screenshots|--no-screenshots]');
+        }
+        const screenshots = flag ? flag === '--screenshots' : undefined;
+        process.stdout.write(renderStudio(target, commit, scene, screenshots) + '\n');
+    } catch (e) { console.error(e.message); process.exitCode = 1; }
 }

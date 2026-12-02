@@ -1,4 +1,4 @@
-name: Verify live preview files
+name: Verify live game files
 on:
   pull_request:
     branches: [main]
@@ -6,20 +6,112 @@ on:
 
 permissions:
   contents: read
+  actions: read
+  checks: read
+  issues: read
+  pull-requests: read
 
 jobs:
-  live-files:
+  raw-http:
+    name: ${{ matrix.description }}
     if: >-
       github.repository == 'jacklilyhello/CF-tank-trouble-2' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       contains(github.event.pull_request.body, 'Preview URL: https://')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: preview
+            description: Named preview · full HTTP verification
+          - group: domain
+            description: game6.lily.lat · anonymous HTTP and challenges
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 12
+    env:
+      HTTP_GROUP: ${{ matrix.group }}
+      # Update the reference after independently verifying the deployed SHA in Cloudflare Browser Run.
+      PRODUCTION_REFERENCE: ${{ vars.GAME6_DEPLOYED_SHA }}
+      CORRELATE: ${{ matrix.group == 'domain' && contains(github.event.pull_request.body, format('Security evidence for {0}:', github.event.pull_request.head.sha)) }}
     steps:
-      - name: Check out the PR head for byte comparisons
+      - name: Check out the PR and its Git reference objects
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
           persist-credentials: false
-      - name: Compare live files, content types and commit SHA
+      - name: Wait for the Cloudflare build of the PR head
+        if: matrix.group == 'preview' && env.CORRELATE != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          for attempt in {1..40}; do
+            outcome=$(gh api "repos/$GITHUB_REPOSITORY/commits/$PR_HEAD/check-runs" --jq '[.check_runs[] | select(.name == "Workers Builds: tank-trouble-2-game" and (.details_url | startswith("https://dash.cloudflare.com/")))] | sort_by(.id) | last | if .status == "completed" then .conclusion else "pending" end')
+            case "$outcome" in
+              success) exit 0 ;;
+              pending) sleep 10 ;;
+              *) echo "Cloudflare build concluded: $outcome"; exit 1 ;;
+            esac
+          done
+          echo 'Cloudflare build did not finish within the wait period.'
+          exit 1
+      - name: Request all 152 paths without credentials
+        if: env.CORRELATE != 'true'
+        env:
+          EVIDENCE_DIR: ${{ runner.temp }}/game-http
         run: node .github/check-preview-files.cjs
+      - name: Verify immutable raw artifact and correlate owner-provided Cloudflare evidence
+        if: env.CORRELATE == 'true'
+        env:
+          EVIDENCE_DIR: ${{ runner.temp }}/game-http
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/check-preview-files.cjs correlate
+      - name: Prepare the browser check from the same production reference
+        if: always() && matrix.group == 'domain'
+        env:
+          EVIDENCE_DIR: ${{ runner.temp }}/game-http
+        run: |
+          if test -f "$EVIDENCE_DIR/reference.json"; then
+            node .github/browser-files-studio.js "$EVIDENCE_DIR/reference.json" https://game6.lily.lat > "$EVIDENCE_DIR/browser-run-studio.js"
+            {
+              echo
+              echo '<details><summary>Copy the Cloudflare Browser Run script for this production reference</summary>'
+              echo
+              echo '````javascript'
+              cat "$EVIDENCE_DIR/browser-run-studio.js"
+              echo
+              echo '````'
+              echo
+              echo '</details>'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Prepare the cold-start gameplay regression for this preview
+        if: always() && matrix.group == 'preview'
+        env:
+          EVIDENCE_DIR: ${{ runner.temp }}/game-http
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          mkdir -p "$EVIDENCE_DIR"
+          for suite in missile-3 controls; do
+            output="$EVIDENCE_DIR/$suite-studio.js"
+            node .github/browser-studio.js https://migrate-cloudflare-game-tank-trouble-2-game.lilyya.workers.dev/ "$PR_HEAD" "$suite" > "$output"
+            {
+              echo
+              echo "<details><summary>Copy the Cloudflare Browser Run $suite script for this preview</summary>"
+              echo
+              echo '````javascript'
+              cat "$output"
+              echo
+              echo '````'
+              echo '</details>'
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
+      - name: Save reference, HTTP observations and classification
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: raw-http-${{ matrix.group }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/game-http/
+          if-no-files-found: warn
+          retention-days: 30

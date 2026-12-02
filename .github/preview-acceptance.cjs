@@ -1,5 +1,7 @@
 const assert = require('node:assert/strict');
-const { readPreviewTarget, gameFiles, contentTypes, sha256 } = require('./check-preview-files.cjs');
+const { readPreviewTarget } = require('./check-preview-files.cjs');
+const { productionReference, referenceManifest } = require('./game-reference.cjs');
+const { inspectFiles } = require('./browser-files-studio.js');
 const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright-core');
@@ -7,7 +9,8 @@ const { auditNetwork, checkMenu, enterLocalMode, usePowerUp, api, googlePlayLoad
 
 const event = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
 const site = readPreviewTarget(event);
-const sha = process.env.EXPECTED_SHA;
+const isProduction = ['game6.lily.lat', 'tank-trouble-2-game.lilyya.workers.dev'].includes(site.host);
+const sha = isProduction ? productionReference : process.env.EXPECTED_SHA;
 assert.match(sha, /^[0-9a-f]{40}$/);
 const directory = process.env.EVIDENCE_DIR;
 fs.mkdirSync(directory, { recursive: true });
@@ -32,7 +35,6 @@ function safeMessage(message) {
         try { return safeUrl(value); } catch { return '[URL]'; }
     }).replace(/Bearer\s+\S+/gi, '[redacted]').replace(/[a-z0-9_=-]{32,}/gi, '[redacted]').slice(0, 500);
 }
-const missingPath = '/missing-preview-acceptance-image.png';
 function watch(page, mode, result) {
     const audit = auditNetwork(page, site.href, network => { result.network = network; });
     const byRequest = new WeakMap();
@@ -61,36 +63,6 @@ function watch(page, mode, result) {
 }
 async function screenshot(page, filename) {
     await page.screenshot({ path: path.join(directory, filename + '.png'), timeout: 12000 });
-}
-
-async function checkAssets(page) {
-    const files = gameFiles();
-    report.assets = await page.evaluate(async ({ files, missingPath }) => {
-        async function fetchFile(name) {
-            const res = await fetch('/' + name, { cache: 'no-store' });
-            const bytes = await res.arrayBuffer();
-            const hash = await crypto.subtle.digest('SHA-256', bytes);
-            return { path: name, status: res.status, finalHost: new URL(res.url).host,
-                mime: (res.headers.get('Content-Type') || '').split(';')[0], bytes: bytes.byteLength,
-                sha256: Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('') };
-        }
-        const result = [];
-        for (let i = 0; i < files.length; i += 8) result.push(...await Promise.all(files.slice(i, i + 8).map(fetchFile)));
-        const missing = await fetch(missingPath, { cache: 'no-store' });
-        return { files: result, missing: missing.status };
-    }, { files, missingPath });
-    const assets = report.assets;
-    const problems = [];
-    if (assets.missing !== 404) problems.push('Missing asset returned ' + assets.missing);
-    for (const row of assets.files) {
-        row.sourceSha256 = sha256(fs.readFileSync(row.path));
-        const type = contentTypes[path.extname(row.path).slice(1)];
-        if (row.status !== 200 || row.finalHost !== site.host || !type?.test(row.mime) || row.sha256 !== row.sourceSha256) {
-            problems.push(row.path);
-        }
-    }
-    console.log('Compared', assets.files.length, 'asset hashes and MIME types');
-    assert.deepEqual(problems, [], 'See individual statuses, MIME types and hashes in report.json');
 }
 
 // Dispatch keyboard events through Chromium, including the original numeric keypad virtual keys.
@@ -217,8 +189,12 @@ async function playMatch(page, result, count, item) {
     });
     assert.ok(result.map.occupied > 0, 'Expected original populated maze tilemap');
     if (item) {
-        report.weapons.push(await usePowerUp(page, item, name => screenshot(page, 'equipped-' + name)));
-        await screenshot(page, 'fired-' + item.name);
+        const observation = await usePowerUp(page, item, () => screenshot(page, 'equipped-' + result.label), trace => {
+            result.weaponTrial = trace;
+            console.log('First weapon trial:', result.label, JSON.stringify(trace));
+        });
+        report.weapons.push({ ...observation, label: result.label });
+        await screenshot(page, 'fired-' + result.label);
     } else {
         await checkControls(page, count, result);
         await screenshot(page, result.label + '-match');
@@ -237,12 +213,11 @@ async function suite(browser) {
         assert.equal(report.liveCommit, sha, 'Wrong live commit');
         report.versionVerified = true;
     });
-    await inColdContext(browser, 'static-assets', async (page, result) => {
-        await page.goto(new URL('/null.html', site).href);
-        result.finalHost = new URL(page.url()).host;
-        assert.equal(result.finalHost, site.host);
-        await checkAssets(page);
-    });
+    report.assets = await inspectFiles(browser, site.href, referenceManifest(sha));
+    report.checks.push({ label: 'static-assets', passed: report.assets.passed, coldContext: true,
+        passedCount: report.assets.passedCount, total: report.assets.total });
+    if (!report.assets.passed) failure('Static files', new Error(report.assets.error || 'See all 152 results in report.json'));
+    save();
     if (!report.versionVerified) return;
     await inColdContext(browser, 'menu-and-services', async (page, result) => {
         await page.goto(site.href, { waitUntil: 'domcontentloaded' });
@@ -262,15 +237,14 @@ async function suite(browser) {
             })().catch(error => failure('Turnstile SDK', error))
         ]);
     });
+    const missile = { name: 'HomingMissile', frame: 3, tankType: 9, key: 'q', projectile: 54 };
+    const mine = { name: 'Mines', frame: 5, tankType: 0, key: 'm', projectile: 48 };
+    for (let trial = 1; trial <= 3; trial++) {
+        await inColdContext(browser, 'HomingMissile-' + trial, (page, result) => playMatch(page, result, 2, missile));
+    }
+    await inColdContext(browser, 'Mines', (page, result) => playMatch(page, result, 2, mine));
     for (const count of [1, 2, 3, 4]) {
         await inColdContext(browser, count + 'p', (page, result) => playMatch(page, result, count));
-    }
-    // Each weapon gets an undisturbed match, including a fresh visit to the real two-player menu.
-    for (const item of [
-        { name: 'Mines', frame: 5, tankType: 0, key: 'm', projectile: 48 },
-        { name: 'HomingMissile', frame: 3, tankType: 9, key: 'q', projectile: 54 }
-    ]) {
-        await inColdContext(browser, item.name, (page, result) => playMatch(page, result, 2, item));
     }
 }
 async function run() {
@@ -284,8 +258,7 @@ async function run() {
     });
     try {
         await suite(browser);
-        const failedResources = report.requests.filter(row => row.url.startsWith(site.origin + '/') && row.status >= 400
-            && row.url !== site.origin + missingPath);
+        const failedResources = report.requests.filter(row => row.url.startsWith(site.origin + '/') && row.status >= 400);
         assert.deepEqual(failedResources, []);
         const orientation = new Set(['A call to screen.orientation.lock() or screen.orientation.unlock() canceled this call.',
             'screen.orientation.lock() is not available on this device.']);

@@ -1,6 +1,7 @@
 // Browser Run adaptations of the original menu, controls, power-up and reporting
 // assertions in check-game.cjs. The original CI entry point runs independently.
 const assert = require("node:assert/strict");
+const { exerciseWeapon } = require("./weapon-trial.cjs");
 
 const api = "https://challenges.cloudflare.com/turnstile/v0/api.js";
 const googlePlayLoader = "https://apis.google.com/js/client.js?onload=googlePlayLoadCallback";
@@ -65,39 +66,6 @@ function auditNetwork(page, origin, onResult) {
 async function waitForLayout(page, names, timeout = 30000) {
     await page.waitForFunction(choices => choices.includes(window.cr_getC2Runtime?.()?.running_layout?.name),
         names, { timeout });
-}
-
-async function usePowerUp(page, item, onEquipped) {
-    // Fix only the pickup type and position so a random maze cannot put it out of reach.
-    // The game handles the collision, equips the tank and responds to its normal fire key.
-    const pickupId = await page.evaluate(({ tankType, frame }) => {
-        const rt = window.cr_getC2Runtime();
-        const tank = rt.types_by_index[tankType].instances[0];
-        const pickup = rt.createInstance(rt.types_by_index[46], tank.layer, tank.x, tank.y);
-        const sprite = pickup.type.plugin.acts;
-        sprite.SetAnimFrame.call(pickup, frame);
-        sprite.StopAnim.call(pickup);
-        return pickup.uid;
-    }, item);
-    await page.waitForFunction(({ tankType, name, pickupId }) => {
-        const rt = window.cr_getC2Runtime();
-        return !rt.getObjectByUID(pickupId) && rt.types_by_index[tankType].instances[0]?.cur_animation.name === name;
-    }, { ...item, pickupId }, { timeout: 12000 });
-    await onEquipped(item.name);
-    const existing = await page.evaluate(type => window.cr_getC2Runtime().types_by_index[type].instances
-        .map(instance => instance.uid), item.projectile);
-    for (let attempt = 0; attempt < 5; attempt++) {
-        await page.keyboard.press(item.key, { delay: 90 });
-        try {
-            const shot = await page.waitForFunction(({ type, existing }) => window.cr_getC2Runtime().types_by_index[type]
-                .instances.find(instance => !existing.includes(instance.uid))?.uid,
-                { type: item.projectile, existing }, { timeout: 1300 });
-            console.log("Picked up and activated through keyboard:", item.name);
-            return { weapon: item.name, pickupId, equipped: true, key: item.key, projectileUid: await shot.jsonValue() };
-        } catch (error) {
-            if (error.name !== "TimeoutError" || attempt === 4) throw error;
-        }
-    }
 }
 
 async function enterLocalMode(page, count, origin, { onMenu, onReady }) {
@@ -192,4 +160,4 @@ async function checkMenu(page) {
     return Object.fromEntries(reportingOptions.map((key, i) => [key, rates[i]]));
 }
 
-module.exports = { auditNetwork, checkMenu, enterLocalMode, usePowerUp, api, googlePlayLoader };
+module.exports = { auditNetwork, checkMenu, enterLocalMode, usePowerUp: exerciseWeapon, api, googlePlayLoader };

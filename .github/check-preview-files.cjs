@@ -1,139 +1,173 @@
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
-const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { contentTypes, gameFiles, productionReference, referenceManifest, sha256 } = require('./game-reference.cjs');
 
-function targetKind(host) {
-    if (host === 'tank-trouble-2-game.lilyya.workers.dev') return 'Worker development URL';
-    if (host === 'game6.lily.lat') return 'custom domain';
-    if (/^[a-z0-9-]+-tank-trouble-2-game\.lilyya\.workers\.dev$/.test(host)) return 'Worker preview';
-}
+const sites = {
+    preview: 'https://migrate-cloudflare-game-tank-trouble-2-game.lilyya.workers.dev',
+    domain: 'https://game6.lily.lat',
+};
+const repository = 'jacklilyhello/CF-tank-trouble-2';
 
 function readPreviewTarget(event) {
     const line = event.pull_request?.body?.match(/^Preview URL: (https:\/\/\S+)[ \t]*\r?$/m);
     const address = event.inputs?.preview_url ?? line?.[1];
-    assert.ok(typeof address === 'string' && /^https:\/\/[a-z0-9.-]+\/?$/.test(address),
-        'Supply an HTTPS root URL.');
-    const site = new URL(address);
-    assert.ok(targetKind(site.host), 'Supply an authorized tank-trouble-2-game host.');
-    return site;
+    assert.ok(typeof address === 'string' &&
+        /^https:\/\/(?:(?:[a-z0-9-]+-)?tank-trouble-2-game\.lilyya\.workers\.dev|game6\.lily\.lat)\/?$/.test(address),
+        'Supply an authorized HTTPS root URL.');
+    return new URL(address);
 }
 
-function gameFiles() {
-    const offline = fs.readFileSync('offline.appcache', 'utf8').replace(/\r\n/g, '\n');
-    const cached = offline.split('CACHE:\n')[1].split('\nNETWORK:')[0];
-    const files = new Set(cached.trim().split('\n').map(decodeURIComponent));
-    for (const name of fs.readdirSync('fonts').filter(name => /\.(?:css|woff2?)$/.test(name))) {
-        files.add('fonts/' + name);
+function save(directory, name, data) {
+    fs.writeFileSync(path.join(directory, name), JSON.stringify(data, null, 2) + '\n');
+}
+
+async function measure(site, check) {
+    const requested = new URL(check.pathname, site);
+    assert.equal(requested.origin, site);
+    const row = { pathname: check.pathname, host: requested.host, started: new Date().toISOString() };
+    try {
+        const response = await fetch(requested, {
+            headers: check.expectedMime === contentTypes.html.source ? { Accept: 'text/html,application/xhtml+xml' } : undefined,
+            redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(30000),
+        });
+        row.host = new URL(response.url).host;
+        row.status = response.status;
+        row.cloudflareRay = response.headers.get('cf-ray');
+        row.cfMitigated = response.headers.get('cf-mitigated');
+        const mime = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+        row.mime = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(mime) ? mime : 'invalid';
+        const bytes = Buffer.from(await response.arrayBuffer());
+        row.bytes = bytes.length;
+        row.sha256 = sha256(bytes);
+        if (row.status >= 400 && row.mime === 'text/html') {
+            row.errorTitle = bytes.toString('utf8', 0, 4096).match(/<title>([^<]{1,120})<\/title>/i)?.[1];
+        }
+        if (check.kind === 'version' && row.status === 200) {
+            const commit = JSON.parse(bytes).commit;
+            row.liveCommit = /^[a-f0-9]{40}$/.test(commit) ? commit : 'invalid';
+        }
+    } catch (error) {
+        row.error = error.name;
     }
-    for (const file of ['index.html', 'data.js', 'js/c2runtime.js', 'js/main.js',
-        'js/eb14e23ad0e87289c77974272595d71e7b61790f.js', 'images/tilemap.png',
-        'appmanifest.json', 'sw.js', 'offline.appcache']) files.add(file);
-    return [...files];
+    row.finished = new Date().toISOString();
+    return row;
 }
 
-const contentTypes = {
-    html: /^text\/html$/, js: /^(application|text)\/(java|ecma)script$/,
-    json: /^application\/(manifest\+)?json$/, png: /^image\/png$/, css: /^text\/css$/,
-    txt: /^text\/plain$/, woff: /^(font\/woff|application\/(font-woff|x-font-woff))$/,
-    woff2: /^(font\/woff2|application\/font-woff2)$/, ogg: /^(audio|application)\/ogg$/,
-    m4a: /^(audio\/(mp4|m4a|x-m4a)|video\/mp4)$/, appcache: /^text\/cache-manifest$/,
-};
-
-function sha256(bytes) {
-    return createHash('sha256').update(bytes).digest('hex');
+function isChallengeCandidate(row) {
+    return !row.error && row.host === 'game6.lily.lat' && row.status === 403 &&
+        /^[\da-f]{16}-[A-Z]{3}$/i.test(row.cloudflareRay || '');
 }
 
-async function checkPreviewFiles() {
+function matchingEvent(row, events) {
+    const ray = row.cloudflareRay.split('-')[0].toLowerCase();
+    return events.find(event => {
+        // GraphQL event timestamps have one-second precision.
+        const time = Date.parse(event.datetime);
+        return event.rayName?.toLowerCase() === ray && event.clientRequestHTTPHost === row.host &&
+            event.clientRequestPath === new URL(row.pathname, sites.domain).pathname &&
+            time >= Date.parse(row.started) - 1000 && time <= Date.parse(row.finished) + 1000 &&
+            ['challenge', 'jschallenge', 'managedchallenge'].includes(String(event.action).toLowerCase().replaceAll('_', ''));
+    });
+}
+
+function classify(row, check, manifest, group, events) {
+    if (row.error || row.host !== new URL(sites[group]).host) return 'failed';
+    if (group === 'domain' && isChallengeCandidate(row)) {
+        if (row.cfMitigated === 'challenge' && row.mime === 'text/html') return 'challenge-header';
+        if (row.cfMitigated == null && matchingEvent(row, events)) return 'challenge-event';
+    }
+    if (row.status !== check.expectedStatus || row.cfMitigated != null) return 'failed';
+    if (check.kind === 'missing') {
+        if (!new RegExp(check.expectedMime).test(row.mime)) return 'failed';
+        if (row.sha256 === check.expectedSha256) return 'repository-404';
+        // Wrangler may use its documented routing fallback for a missing file.
+        return row.sha256 === sha256('Not found') ? 'static-404' : 'failed';
+    }
+    if (!new RegExp(check.expectedMime).test(row.mime) || row.sha256 !== check.expectedSha256) return 'failed';
+    if (check.kind === 'version' && row.liveCommit !== manifest.commit) return 'failed';
+    return 'matched';
+}
+
+function summarize(raw, manifest, events, directory) {
+    assert.equal(raw.rows.length, manifest.checks.length);
+    const result = { site: sites[raw.group], expectedCommit: manifest.commit, runId: raw.runId,
+        attempt: raw.attempt, matched: 0, confirmedChallenges: 0, failures: 0, observedVersions: [], rows: [] };
+    const table = ['| Path | Expected HTTP | Actual HTTP | MIME | Result | Ray ID |',
+        '| --- | ---: | ---: | --- | --- | --- |'];
+    const candidates = [];
+    for (let i = 0; i < raw.rows.length; i++) {
+        const row = raw.rows[i];
+        const check = manifest.checks[i];
+        assert.equal(row.pathname, check.pathname);
+        const finding = classify(row, check, manifest, raw.group, events);
+        const evidence = { ...check, ...row, finding };
+        if (finding === 'failed') {
+            result.failures++;
+            if (isChallengeCandidate(row)) candidates.push(row);
+        } else if (finding.startsWith('challenge-')) {
+            result.confirmedChallenges++;
+            if (finding === 'challenge-event') evidence.securityEvent = matchingEvent(row, events);
+        } else {
+            result.matched++;
+            if (check.kind === 'version') result.observedVersions.push(row.liveCommit);
+        }
+        result.rows.push(evidence);
+        console.log(JSON.stringify(evidence));
+        table.push(`| \`${row.pathname}\` | ${check.expectedStatus} | ${row.status ?? '—'} | \`${row.mime ?? '—'}\` | ${finding} | \`${row.cloudflareRay ?? '—'}\` |`);
+    }
+    save(directory, 'report.json', result);
+    save(directory, 'challenge-candidates.json', { runId: raw.runId, attempt: raw.attempt, rows: candidates });
+    const title = raw.group === 'preview' ? 'Named preview' : 'Anonymous custom-domain HTTP';
+    const summary = [
+        '## ' + title, '',
+        `Host \`${new URL(result.site).host}\` · reference \`${manifest.commit}\``,
+        '',
+        `${result.matched}/${raw.rows.length} responses matched. ${result.confirmedChallenges} confirmed Cloudflare challenges. ${result.failures} unexplained or incorrect responses.`,
+        `Verified version responses: ${result.observedVersions.length}/2. Challenged requests supply no evidence of file contents or deployed SHA.`,
+        '', ...table, '',
+    ];
+    fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary.join('\n'));
+    assert.equal(result.failures, 0, 'Unexplained responses or content mismatches; see the report and challenge candidates.');
+    if (result.confirmedChallenges) console.warn('::warning::Confirmed challenges prevented complete anonymous HTTP validation. See Browser Run for content acceptance.');
+}
+
+async function main() {
     const event = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
-    const repository = 'jacklilyhello/CF-tank-trouble-2';
     const pr = event.pull_request;
     assert.equal(event.repository.full_name, repository);
     assert.equal(pr.head.repo.full_name, repository);
     assert.equal(pr.base.ref, 'main');
-    assert.match(pr.head.sha, /^[a-f0-9]{40}$/);
     assert.equal(execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(), pr.head.sha);
-    const site = readPreviewTarget(event);
-    const summary = [
-        '## Live static files',
-        '',
-        `${targetKind(site.host)}: \`${site.host}\`. PR #${pr.number}, commit \`${pr.head.sha}\`.`,
-        '',
-        '| Path | HTTP | MIME | Live SHA-256 | Check |',
-        '| --- | ---: | --- | --- | --- |',
-    ];
-    const checks = gameFiles().map(file => ({ pathname: '/' + file, file }));
-    checks.unshift({ pathname: '/version.json', version: true }, { pathname: '/', file: 'index.html' });
-    checks.push({ pathname: '/missing-preview-static-file.png', file: '404.html', status: 404 });
-    checks.push({ pathname: '/version.json', version: true });
-    let failures = 0;
-
-    async function verify({ pathname, file, version, status = 200 }) {
-        const extension = version ? 'json' : path.extname(file).slice(1);
-        const expectedType = contentTypes[extension];
-        const expectedHash = version ? undefined : sha256(fs.readFileSync(file));
-        const evidence = { pathname, host: site.host, targetKind: targetKind(site.host), expectedStatus: status };
-        if (status === 404) evidence.repository404Hash = expectedHash;
-        else Object.assign(evidence, { expectedMime: expectedType.source, expectedHash });
-        try {
-            const response = await fetch(new URL(pathname, site), {
-                headers: extension === 'html' ? { Accept: 'text/html,application/xhtml+xml' } : undefined,
-                redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(30000),
-            });
-            const bytes = Buffer.from(await response.arrayBuffer());
-            evidence.status = response.status;
-            evidence.host = new URL(response.url).host;
-            evidence.cloudflareRay = response.headers.get('cf-ray');
-            const mime = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-            evidence.mime = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(mime) ? mime : 'invalid';
-            evidence.sha256 = sha256(bytes);
-            if (response.status >= 400 && evidence.mime === 'text/html') {
-                evidence.errorTitle = bytes.toString('utf8', 0, 4096).match(/<title>([^<]{1,120})<\/title>/i)?.[1];
-            }
-            if (status === 404) {
-                const repositoryPage = evidence.sha256 === expectedHash;
-                // Both an unavailable Worker and a missing file can return HTTP 404.
-                // The unavailable Worker page was observed in Actions run 46683352904.
-                const platformPage = evidence.sha256 === '2000e6b28a1517ba1268e1649cd3163326ef839492edfdba31e8959830580976' ||
-                    /(?:nothing (?:is )?here yet|unknown worker|worker not found|error \d+.*cloudflare|cloudflare.*error \d+)/i.test(evidence.errorTitle || '');
-                evidence.notFoundBody = repositoryPage ? 'repository 404.html' :
-                    platformPage ? 'Cloudflare worker unavailable' : 'other response';
-                evidence.passed = evidence.host === site.host && response.status === 404 && !platformPage;
-                return evidence;
-            }
-            if (version) {
-                const commit = JSON.parse(bytes).commit;
-                evidence.liveCommit = /^[0-9a-f]{40}$/.test(commit) ? commit : 'invalid';
-            }
-            evidence.passed = evidence.host === site.host && response.status === status &&
-                expectedType.test(evidence.mime) &&
-                (version ? evidence.liveCommit === pr.head.sha : evidence.sha256 === expectedHash);
-        } catch (error) {
-            evidence.error = error.name;
-            evidence.passed = false;
+    const group = process.env.HTTP_GROUP;
+    assert.ok(Object.hasOwn(sites, group));
+    const commit = group === 'preview' ? pr.head.sha : productionReference;
+    const manifest = referenceManifest(commit);
+    const directory = process.env.EVIDENCE_DIR;
+    fs.mkdirSync(directory, { recursive: true });
+    save(directory, 'reference.json', manifest);
+    const replay = process.argv[2] === 'correlate';
+    let raw, events = [];
+    if (replay) {
+        ({ raw, events } = require('./security-event-evidence.cjs').loadEvidence(event, group, commit, directory));
+    } else {
+        raw = { schemaVersion: 1, repository, pr: pr.number, headCommit: pr.head.sha, expectedCommit: commit,
+            group, site: sites[group], runId: process.env.GITHUB_RUN_ID, attempt: process.env.GITHUB_RUN_ATTEMPT, rows: [] };
+        const checks = manifest.checks;
+        // Keep the two version gates outside the batches of file requests.
+        raw.rows.push(await measure(raw.site, checks[0]));
+        for (let i = 1; i < checks.length - 1; i += 8) {
+            const batch = checks.slice(i, Math.min(i + 8, checks.length - 1));
+            raw.rows.push(...await Promise.all(batch.map(check => measure(raw.site, check))));
         }
-        return evidence;
+        raw.rows.push(await measure(raw.site, checks.at(-1)));
     }
-
-    for (let index = 0; index < checks.length; index += 8) {
-        const rows = await Promise.all(checks.slice(index, index + 8).map(verify));
-        for (const row of rows) {
-            console.log(JSON.stringify(row));
-            if (!row.passed) failures++;
-            const label = [row.passed ? 'Pass' : 'Fail', row.notFoundBody].filter(Boolean).join(' · ');
-            summary.push(`| \`${row.pathname}\` | ${row.status ?? '—'} | \`${row.mime ?? '—'}\` | \`${row.sha256 ?? '—'}\` | ${label} |`);
-        }
-    }
-    summary.push('', `${checks.length - failures} of ${checks.length} checks passed. The job log includes source hashes and observed version SHAs.`);
-    fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary.join('\n') + '\n');
-    assert.equal(failures, 0, 'See per-file results in the job summary and JSON log.');
+    save(directory, 'raw.json', raw);
+    const digest = sha256(fs.readFileSync(path.join(directory, 'raw.json')));
+    fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `Raw report SHA-256: \`${digest}\`\n\n`);
+    summarize(raw, manifest, events, directory);
 }
 
 module.exports = { readPreviewTarget, gameFiles, contentTypes, sha256 };
-if (require.main === module) {
-    checkPreviewFiles().catch(error => {
-        console.error(error.message);
-        process.exitCode = 1;
-    });
-}
+if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
