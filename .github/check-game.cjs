@@ -186,7 +186,10 @@ async function play() {
         await help.click();
         assert.equal(await page.locator('[data-bind="P3Fire_"]').isVisible(), true);
         assert.equal(await page.locator("#game-version").getAttribute("href"), "https://github.com/jacklilyhello/CF-tank-trouble-2/");
-        assert.equal(await page.locator("#game-home").getAttribute("href"), "https://www.lily.lat/");
+        const home = page.locator("#game-home");
+        assert.equal(await home.getAttribute("href"), "https://www.lily.lat/");
+        assert.equal(await home.textContent(), "𝙏𝘼𝙉𝙆 𝙏𝙍𝙊𝙐𝘽𝙇𝙀 𝟮");
+        assert.equal(await home.evaluate(el => getComputedStyle(el).color), "rgb(0, 0, 0)");
         await page.locator("#game-back").click();
         await waitForLayout(page, ["Menu"]);
         reportNetwork();

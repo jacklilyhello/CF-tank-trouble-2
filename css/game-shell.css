@@ -4,6 +4,11 @@
     font-weight: 400 700;
     font-display: swap;
 }
+@font-face {
+    font-family: "Noto Sans Math Game Title";
+    src: url("../fonts/noto-sans-math-game-title.woff2") format("woff2");
+    font-display: swap;
+}
 #game-shell {
     position: fixed;
     inset: 0;
@@ -60,13 +65,13 @@
     position: absolute;
     top: var(--edge);
     left: var(--edge);
-    padding: .06em .38em .13em;
-    font: bold italic clamp(19px, 3.6vmin, 32px)/1 Georgia, "Times New Roman", serif;
-    letter-spacing: -.05em;
+    padding: .08em .3em .16em;
+    font: clamp(14px, 3vmin, 24px)/1 "Noto Sans Math Game Title", "Cambria Math", sans-serif;
+    white-space: nowrap;
     text-decoration: none;
     border-radius: 3px;
-    color: white;
-    background: #393b39;
+    color: #000;
+    background: #fff;
 }
 #game-help.corner { position: absolute; top: var(--edge); right: var(--edge); }
 #game-back.corner { position: absolute; bottom: var(--edge); left: var(--edge); }

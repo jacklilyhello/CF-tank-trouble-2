@@ -84,6 +84,11 @@ async function runStudioScene(page, TARGET, COMMIT, SCENE, SCREENSHOTS, exercise
             await page.evaluate(async () => {
                 const loaded = await document.fonts.load('700 16px "Noto Sans SC Game UI"', '帮助与设置');
                 if (!loaded.length || loaded.some(font => font.status !== 'loaded')) throw Error('Chinese menu font failed to load');
+                const home = document.getElementById('game-home');
+                const title = await document.fonts.load('20px "Noto Sans Math Game Title"', home.textContent);
+                if (!title.length || title.some(font => font.status !== 'loaded') ||
+                    home.textContent !== '𝙏𝘼𝙉𝙆 𝙏𝙍𝙊𝙐𝘽𝙇𝙀 𝟮' || getComputedStyle(home).color !== 'rgb(0, 0, 0)')
+                    throw Error('Game title lettering failed to render');
             });
         }
         const bytes = await page.screenshot({ type: 'jpeg', quality: 65, timeout: 5000 });
