@@ -28,7 +28,8 @@ jobs:
       - id: choose
         name: Record the browser verification method
         env:
-          STUDIO_SELECTED: ${{ contains(github.event.pull_request.body, 'Browser Run: Script Studio') }}
+          STUDIO_SELECTED: >-
+            ${{ contains(github.event.pull_request.body, 'Browser Run: Script Studio') }}
           CDP_CONFIGURED: ${{ secrets.CLOUDFLARE_BROWSER_API_TOKEN != '' && (secrets.CLOUDFLARE_ACCOUNT_ID != '' || vars.CLOUDFLARE_ACCOUNT_ID != '') }}
         run: |
           if [[ "$STUDIO_SELECTED" == true || "$CDP_CONFIGURED" != true ]]; then

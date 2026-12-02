@@ -60,6 +60,25 @@ function isChallengeCandidate(row) {
         /^[\da-f]{16}-[A-Z]{3}$/i.test(row.cloudflareRay || '');
 }
 
+// A completed build can reach an edge before all requests at that edge see the new alias.
+// Record readiness separately. The subsequent 152 observations run once and keep their own verdicts.
+async function waitForPreview(site, manifest, directory) {
+    const readings = [];
+    let consecutive = 0;
+    for (let poll = 0; poll < 24; poll++) {
+        const row = await measure(site, manifest.checks[0]);
+        readings.push(row);
+        save(directory, 'preview-readiness.json', readings);
+        console.log('Preview readiness', row.status, row.liveCommit, row.cloudflareRay);
+        assert.ok(!row.error && row.status === 200 && !row.cfMitigated && /^[a-f0-9]{40}$/.test(row.liveCommit),
+            'Invalid preview readiness response; see preview-readiness.json');
+        consecutive = row.liveCommit === manifest.commit ? consecutive + 1 : 0;
+        if (consecutive === 3) return;
+        if (poll < 23) await new Promise(resolve => setTimeout(resolve, 5000));
+    }
+    throw new Error('Preview alias did not stabilize on the expected commit; see preview-readiness.json');
+}
+
 function matchingEvent(row, events) {
     const ray = row.cloudflareRay.split('-')[0].toLowerCase();
     return events.find(event => {
@@ -152,6 +171,7 @@ async function main() {
     if (replay) {
         ({ raw, events } = require('./security-event-evidence.cjs').loadEvidence(event, group, commit, directory));
     } else {
+        if (group === 'preview') await waitForPreview(sites.preview, manifest, directory);
         raw = { schemaVersion: 1, repository, pr: pr.number, headCommit: pr.head.sha, expectedCommit: commit,
             group, site: sites[group], runId: process.env.GITHUB_RUN_ID, attempt: process.env.GITHUB_RUN_ATTEMPT, rows: [] };
         const checks = manifest.checks;
