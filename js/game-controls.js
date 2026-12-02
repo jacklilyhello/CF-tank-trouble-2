@@ -145,8 +145,8 @@
             status.textContent = "已取消选键。";
         } else {
             const n = code(event);
-            if (!n || n >= 256 || [80, 91, 92, 93, 229].includes(n)) {
-                status.textContent = n === 80 ? "P 是原版暂停键，请选择其他键。" : "请选择可用于游戏的按键。";
+            if (!n || n >= 256 || [91, 92, 93, 229].includes(n)) {
+                status.textContent = "请选择可用于游戏的按键。";
                 return true;
             }
             const next = {...draft, [capturing.id]: n};
