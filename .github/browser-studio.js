@@ -1,5 +1,6 @@
 const { exerciseWeapon } = require('./weapon-trial.cjs');
 const { featureTrial } = require('./menu-trial.cjs');
+const { playForSoloPoint } = require('./solo-driver.cjs');
 const { fullscreenFallback } = require('./fullscreen-fallback.cjs');
 
 function validateConfiguration(target, commit, scene) {
@@ -331,6 +332,7 @@ function renderStudio(target, commit, scene, screenshots = !['regression', 'miss
     return [
         'async (args) => {',
         exerciseWeapon.toString(),
+        playForSoloPoint.toString(),
         featureTrial.toString(),
         fullscreenFallback.toString(),
         runStudioScene.toString(),

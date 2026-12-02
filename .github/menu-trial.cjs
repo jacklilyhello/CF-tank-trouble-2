@@ -1,4 +1,6 @@
-// Also embedded, without imports, in the cloud Script Studio program.
+const { playForSoloPoint } = require('./solo-driver.cjs');
+
+// This function and its keyboard driver are also embedded in the cloud Script Studio program.
 async function featureTrial({browser, page, out, scene, check, snap, layout, selectMode, enter, drive, press, target}) {
     const panel = page.locator('#game-panel');
     const checkView = view => page.locator('#game-panel[data-view="' + view + '"]').waitFor({state:'visible'});
@@ -250,23 +252,11 @@ async function featureTrial({browser, page, out, scene, check, snap, layout, sel
         }, {body:matchBody,path:matchPath});
         check(Object.values(denied).every(s => s >= 400 && s < 500), 'Consumed or missing verification accepted');
         out.gateRejections = denied;
-        for (let step = 0; step < 350; step++) {
+        await playForSoloPoint(page, out.bindings[0], press, async () => {
             winningReplies = await page.evaluate(() => window.visitorWinningReceipts);
-            if (winningReplies.length) break;
-            // Aim with the real rotation keys and fire using the observed default fire binding.
-            const delta = await page.evaluate(() => {
-                const rt = window.cr_getC2Runtime(), tanks = rt.types_by_index;
-                const human = tanks[0].instances[0], foe = tanks[9].instances[0];
-                if (!human || !foe) return null;
-                const a = Math.atan2(foe.y-human.y,foe.x-human.x) - human.angle;
-                return Math.atan2(Math.sin(a), Math.cos(a));
-            });
-            const k = out.bindings[0];
-            if (delta == null) { await page.waitForTimeout(220); continue; }
-            if (Math.abs(delta) > .2) await press([delta > 0 ? k.right : k.left], Math.min(220,Math.abs(delta)*135));
-            await press([k.fire, step % 8 < 6 ? k.up : k.down], 160);
-            await page.waitForTimeout(65);
-        }
+            return winningReplies.length > 0;
+        });
+        winningReplies = await page.evaluate(() => window.visitorWinningReceipts);
         check(winningReplies.length > 0, 'No original solo scoring round observed');
         check(winningReplies.length === 2 && winningReplies.every(r => r.status >= 200 && r.status < 300 && r.settled === true) &&
             winningReplies.filter(r => r.credited === true).length === 1 &&
@@ -280,28 +270,32 @@ async function featureTrial({browser, page, out, scene, check, snap, layout, sel
         const refreshed = await board();
         check(refreshed.me === original.me && total(refreshed) === initial+1, 'Refresh did not retain exactly one point');
         await observer.reload({waitUntil:'domcontentloaded'});
-        const rows = observer.locator('#ranking-rows tr');
-        const row = rows.filter({has:observer.getByRole('cell', {name:original.me, exact:true})});
-        let button = observer.locator('#game-ranking');
-        let loaded = 0;
-        for (;;) {
-            const [response] = await Promise.all([
-                observer.waitForResponse(r => new URL(r.url()).pathname === '/api/leaderboard'), button.click()
-            ]);
-            check(response.ok(), 'Independent visitor could not load the leaderboard');
-            const data = await response.json();
-            check(data.me !== original.me, 'Independent visitor unexpectedly shared the scorer identity');
-            loaded += data.entries.length;
-            if (loaded) await rows.nth(loaded-1).waitFor({state:'visible'});
-            if (await row.count() || !data.nextCursor) break;
-            button = observer.locator('#ranking-more');
+        async function showScoredRow(viewerPage, isScorer) {
+            const rows = viewerPage.locator('#ranking-rows tr');
+            const row = rows.filter({has:viewerPage.getByRole('cell', {name:original.me, exact:true})});
+            let button = viewerPage.locator('#game-ranking');
+            let loaded = 0;
+            for (;;) {
+                const [response] = await Promise.all([
+                    viewerPage.waitForResponse(r => new URL(r.url()).pathname === '/api/leaderboard'), button.click()
+                ]);
+                check(response.ok(), 'Could not load the leaderboard');
+                const data = await response.json();
+                check((data.me === original.me) === isScorer, 'Leaderboard returned an unexpected visitor identity');
+                loaded += data.entries.length;
+                if (loaded) await rows.nth(loaded-1).waitFor({state:'visible'});
+                if (await row.count() || !data.nextCursor) break;
+                button = viewerPage.locator('#ranking-more');
+            }
+            check(await row.count() === 1, 'Expected one row with the scoring visitor name');
+            await row.waitFor({state:'visible'});
+            const cells = row.locator('td');
+            check(await cells.nth(1).textContent() === original.me && await cells.nth(2).textContent() === String(initial+1),
+                'Incorrect name or score in the leaderboard cells');
         }
-        check(await row.count() === 1, 'Expected one row with the scoring visitor name');
-        const cells = row.locator('td');
-        check(await cells.nth(1).textContent() === original.me && await cells.nth(2).textContent() === String(initial+1),
-            'Independent visitor saw a different name or score in the leaderboard cells');
+        await showScoredRow(observer, false);
         out.sharedScore = initial + 1;
-        await page.locator('#game-ranking').click();
+        await showScoredRow(page, true);
         await snap('settled-board');
         await back();
         await enter(2);
