@@ -1,3 +1,9 @@
+@font-face {
+    font-family: "Noto Sans SC Game UI";
+    src: url("../fonts/noto-sans-sc-game-ui.woff2") format("woff2");
+    font-weight: 400 700;
+    font-display: swap;
+}
 #game-shell {
     position: fixed;
     inset: 0;
@@ -24,7 +30,7 @@
     z-index: 2;
     pointer-events: none;
     color: var(--ink);
-    font: 500 clamp(12px, 1.65vmin, 16px)/1.45 Lato, system-ui, sans-serif;
+    font: 500 clamp(12px, 1.65vmin, 16px)/1.45 Lato, "Noto Sans SC Game UI", system-ui, sans-serif;
 }
 #game-ui *, #game-ui { box-sizing: border-box; }
 #game-ui a, #game-ui button, #game-panel { pointer-events: auto; }

@@ -15,6 +15,8 @@ Cloud acceptance can use the named preview with `?verification=test` when its se
 
 ## Game assets
 
+The Chinese menu and match messages use a locally hosted subset of Noto Sans SC. Its [SIL Open Font License](fonts/Noto-Sans-SC-OFL.txt) is included with the game.
+
 The game data and engine come from the [gameinclassroom snapshot](https://github.com/gameinclassroom/tank-trouble-2/tree/9141f35edca0028c81ccd02b3ed7e9c01ca2b497). Additional artwork, videos, icons and the web app manifest come from the [hsinidev snapshot](https://github.com/hsinidev/tank-trouble-2/tree/1d455621189d21d65fc436a9c21abd9db0354fa0). The game uses local fonts and a local signalling-server directory. The four game services are Google Play Games, Firebase Database and Authentication, Scirra signalling, and Google STUN. Turnstile is loaded separately by the site entry point. Local round scores, saved profiles and network transport checks remain part of gameplay.
 
 The site configures the Google Play client to disable optional performance, API usage and error reporting before the game starts.

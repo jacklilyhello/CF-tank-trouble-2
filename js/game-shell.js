@@ -179,9 +179,9 @@
         allowedMode = 0;
         TankMatch.end();
         $("game-notice").textContent = "";
-        // Discard ready countdowns and pending round actions before resuming.
-        rt.system.waits.length = 0;
         if (rt.running_layout.name !== "Menu") {
+            // Discard match countdowns while preserving the menu's own loading sequence.
+            rt.system.waits.length = 0;
             rt.timescale = 1;
             for (const g of rt.allGroups) g.setGroupActive(g.initially_activated);
             const matchState = /^(?:KeyP[1-4]|Paused|GameMode|UpdateScores|(?:Red|Green|Blue|Orange)(?:Score|Fired|Death|RCM)|AIStatus|AIComplete|AILOS|FailedToFindTarget)$/;

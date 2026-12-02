@@ -33,7 +33,7 @@ function gameFiles(commit = 'HEAD') {
         }
     }
     for (const name of git('ls-tree', '-z', '--name-only', commit + ':fonts').toString().split('\0')) {
-        if (/\.(?:css|woff2?)$/.test(name)) files.add('fonts/' + name);
+        if (/\.(?:css|woff2?)$/.test(name) || name.endsWith('-OFL.txt')) files.add('fonts/' + name);
     }
     for (const file of ['index.html', 'data.js', 'js/c2runtime.js', 'js/main.js',
         'js/eb14e23ad0e87289c77974272595d71e7b61790f.js', 'images/tilemap.png',

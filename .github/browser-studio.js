@@ -76,6 +76,16 @@ async function runStudioScene(page, TARGET, COMMIT, SCENE, SCREENSHOTS, exercise
     async function snap(label) {
         if (!SCREENSHOTS || !out.version || out.version.commit !== COMMIT ||
             new URL(page.url()).origin !== url.origin) return;
+        if (label === 'normal-menu') {
+            await page.waitForFunction(() => {
+                const layout = window.cr_getC2Runtime().running_layout;
+                return layout.name === 'Menu' && !layout.layers.find(layer => layer.name === 'Loading').visible;
+            }, undefined, { timeout: 15000 });
+            await page.evaluate(async () => {
+                const loaded = await document.fonts.load('700 16px "Noto Sans SC Game UI"', '帮助与设置');
+                if (!loaded.length || loaded.some(font => font.status !== 'loaded')) throw Error('Chinese menu font failed to load');
+            });
+        }
         const bytes = await page.screenshot({ type: 'jpeg', quality: 65, timeout: 5000 });
         let binary = '';
         for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
