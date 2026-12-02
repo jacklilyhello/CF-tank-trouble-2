@@ -98,8 +98,14 @@
       });
       const ordinal = ++match.ordinal;
       const round = match.round = { ordinal, hit:new Set(),launches:[],lastBeam:null };
+      // The layout event chooses spawns first; its event sheet then fills tilemap
+      // 44 in the same tick. Snapshot that grid before any queued network work.
+      const tiles = Promise.resolve().then(() => {
+        const map = types[44].instances[0];
+        return Array.from({length:100},(_,i) => map.getTileAt(i%10,Math.floor(i/10)));
+      });
       enqueue(match,async () => {
-        const data = await api('rounds',{ token:match.token,body:{ ordinal,spawn } });
+        const data = await api('rounds',{ token:match.token,body:{ ordinal,spawn,tiles:await tiles } });
         round.id = data.round;
       });
     });
@@ -143,6 +149,35 @@
         round.hit.add(target);
         const impact = {target:snapshot(victim,target),shot:snapshot(projectile,shot)};
         enqueue(match,() => api('rounds/hit',{ token:match.token,body:{ round:round.id,...impact } }));
+      });
+    }
+
+    // Common's Fire subevents also kill a tank when its gun is already inside a
+    // maze wall. These use t13/t14 as short pinned probes, not a projectile hit.
+    for (const block of blocks) {
+      const probeType = types.indexOf(block.conditions[0]?.type);
+      if (block.sheet.name !== 'Common' || ![13,14].includes(probeType) ||
+          block.conditions[0].parameters[0]?.object !== types[44]) continue;
+      const targetType = probeType === 13 ? 0 : 9;
+      if (!block.actions.some(a => a.type === types[targetType] && a.func === a.type.plugin.acts.Destroy)) continue;
+      const ammunition = block.conditions[1]?.parameters[0]?.object;
+      observe(block.actions[0],true,match => {
+        const round = match.round;
+        if (!round || round.hit.has(targetType)) return;
+        const tank = types[targetType].getCurrentSol().getObjects()[0];
+        const x = tank.getImagePoint(1,true), y = tank.getImagePoint(1,false);
+        const probes = types[probeType].getCurrentSol().getObjects().slice();
+        probes.sort((a,b) => Math.hypot(a.x-x,a.y-y)-Math.hypot(b.x-x,b.y-y));
+        if (!probes.length) return;
+        const impact = { target:snapshot(tank,targetType),probe:snapshot(probes[0],probeType) };
+        if (ammunition) {
+          const shot = ammunition.getCurrentSol().getObjects()[0];
+          if (!shot) return;
+          impact.shot = snapshot(shot,types.indexOf(ammunition));
+        }
+        flushShots(match,round);
+        round.hit.add(targetType);
+        enqueue(match,() => api('rounds/hit',{token:match.token,body:{round:round.id,...impact}}));
       });
     }
 

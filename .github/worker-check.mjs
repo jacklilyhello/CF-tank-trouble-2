@@ -139,6 +139,34 @@ const round=await a.call('rounds',{ordinal:3,spawn});
 assert.equal(round.status,200);
 assert.equal((await a.call('matches/end',{})).status,200);
 assert.equal((await a.call('rounds/settle',{round:round.body.round,survivors:[34]})).status,401);
+// Common's muzzle probe can destroy either shooter before a normal projectile
+// collision occurs. Tile 5 at (1,1) has a vertical strip centered on world x=283.
+async function blockedMuzzle(victim) {
+  const client=browser(origin,true);
+  await openTest(client);
+  const tiles=Array(100).fill(-1);
+  tiles[11]=5;
+  const opened=await client.call('rounds',{ordinal:1,spawn,tiles});
+  assert.equal(opened.status,200,opened.body.error);
+  const {round}=opened.body;
+  const target={...tank(spawn[victim]),x:283-muzzleOffset,y:110};
+  const probe={type:victim===0?13:14,uid:77,x:283,y:110,w:victim===0?7:6,h:6,a:0,anim:'Default',frame:0};
+  const projectile={...shot,x:283,y:110};
+  const impact={round,target,probe,shot:projectile};
+  assert.equal((await client.call('rounds/hit',impact)).status,422,'A wall hit still needs its original shot');
+  const launch={uid:shot.uid,type:shot.type,x:283,y:110,source:target};
+  assert.equal((await client.call('rounds/shots',{round,shots:[launch]})).status,200);
+  assert.equal((await client.call('rounds/hit',{...impact,probe:{...probe,x:293}})).status,422,'Probe in empty space');
+  assert.equal((await client.call('rounds/hit',{...impact,probe:{...probe,y:135}})).status,422,'Probe on wall but far from muzzle');
+  assert.equal((await client.call('rounds/hit',{...impact,shot:{...projectile,x:288}})).status,422,'Shot misses muzzle point');
+  const hit=await client.call('rounds/hit',impact);
+  assert.equal(hit.status,200,hit.body.error);
+  now+=3100;
+  const settled=await client.call('rounds/settle',{round,survivors:[spawn[1-victim].uid]});
+  assert.deepEqual(settled.body,{settled:true,credited:victim===1});
+}
+await blockedMuzzle(0);
+await blockedMuzzle(1);
 now+=2*3600000;
 assert.equal((await b.call('rounds',{ordinal:2,spawn})).status,401);
 console.log('Worker routes and SQLite transactions verified with simulated Siteverify responses.');

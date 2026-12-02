@@ -198,7 +198,6 @@ async function featureTrial({browser, page, out, scene, check, snap, layout, sel
     // Use two isolated cookie jars. Replay only requests produced by a valid native-input
     // session, keeping full request bodies, cookies and tokens out of reports and artifacts.
     const viewer = await browser.newContext();
-    let credited = false;
     let winningReplies = [];
     let matchBody;
     let matchPath;
@@ -208,20 +207,25 @@ async function featureTrial({browser, page, out, scene, check, snap, layout, sel
             const u = new URL(response.url()); matchPath = u.pathname + u.search;
         }
     });
-    await page.route('**/api/rounds/settle*', async route => {
-        try {
-            if (credited) return await route.continue();
-            const replies = await Promise.all([route.fetch(), route.fetch()]);
-            const verdicts = await Promise.all(replies.map(async r => {
-                const {settled, credited} = await r.json();
-                return {status:r.status(), settled, credited};
+    await page.evaluate(() => {
+        const send = window.fetch.bind(window);
+        window.visitorWinningReceipts = [];
+        window.fetch = async (input, options) => {
+            const url = new URL(input instanceof Request ? input.url : input,location.href);
+            if (url.origin !== location.origin || url.pathname !== '/api/rounds/settle' || window.visitorWinningReceipts.length)
+                return send(input, options);
+            // Keep both calls inside this Chromium page. Browser Run's APIRequestContext
+            // has a different network path from the page that plays the match.
+            const request = new Request(input,options);
+            const replies = await Promise.all([send(request.clone()),send(request)]);
+            const receipts = await Promise.all(replies.map(async r => {
+                const {settled,credited} = await r.clone().json();
+                return {status:r.status,settled,credited};
             }));
-            if (verdicts.some(r => r.credited === true)) {
-                winningReplies = verdicts;
-                credited = true;
-            }
-            await route.fulfill({response:replies[verdicts.findIndex(r => r.credited === true) === 1 ? 1 : 0]});
-        } catch { await route.abort().catch(() => {}); }
+            const winner = receipts.findIndex(r => r.credited === true);
+            if (winner !== -1) window.visitorWinningReceipts = receipts;
+            return replies[winner !== -1 ? winner : 0];
+        };
     });
     try {
         const observer = await viewer.newPage();
@@ -246,7 +250,9 @@ async function featureTrial({browser, page, out, scene, check, snap, layout, sel
         }, {body:matchBody,path:matchPath});
         check(Object.values(denied).every(s => s >= 400 && s < 500), 'Consumed or missing verification accepted');
         out.gateRejections = denied;
-        for (let step = 0; step < 280 && !credited; step++) {
+        for (let step = 0; step < 350; step++) {
+            winningReplies = await page.evaluate(() => window.visitorWinningReceipts);
+            if (winningReplies.length) break;
             // Aim with the real rotation keys and fire using the observed default fire binding.
             const delta = await page.evaluate(() => {
                 const rt = window.cr_getC2Runtime(), tanks = rt.types_by_index;
@@ -261,7 +267,7 @@ async function featureTrial({browser, page, out, scene, check, snap, layout, sel
             await press([k.fire, step % 8 < 6 ? k.up : k.down], 160);
             await page.waitForTimeout(65);
         }
-        check(credited, 'No original solo scoring round observed');
+        check(winningReplies.length > 0, 'No original solo scoring round observed');
         check(winningReplies.length === 2 && winningReplies.every(r => r.status >= 200 && r.status < 300 && r.settled === true) &&
             winningReplies.filter(r => r.credited === true).length === 1 &&
             winningReplies.filter(r => r.credited === false).length === 1, 'Concurrent settlement did not return two finalized receipts with exactly one credit');

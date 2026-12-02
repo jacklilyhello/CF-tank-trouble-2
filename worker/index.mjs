@@ -1,4 +1,4 @@
-import { validSpawn, validLaunches, validImpact, survivingTanks } from './evidence.mjs';
+import { validSpawn, validTiles, validLaunches, validImpact, validBlockedMuzzle, survivingTanks } from './evidence.mjs';
 
 const action = 'start_match';
 const testSitekey = '1x00000000000000000000AA';
@@ -142,7 +142,9 @@ async function matchFor(db, request, s, v) {
 }
 async function openRound(db, match, b) {
   requireValue(Number.isSafeInteger(b.ordinal) && b.ordinal > 0 && validSpawn(b.spawn), 400, '回合初始位置无效。');
-  const spawn = JSON.stringify(b.spawn.map(({type,uid,x,y}) => ({type,uid,x,y})));
+  requireValue(b.tiles === undefined || validTiles(b.tiles),400,'初始迷宫数据无效。');
+  const tanks = b.spawn.map(({type,uid,x,y}) => ({type,uid,x,y}));
+  const spawn = JSON.stringify(b.tiles ? {tanks,tiles:b.tiles} : tanks);
   await db.prepare(`INSERT INTO tt_rounds(id,match,ordinal,spawn,started)
     SELECT ?,?,?,?,? WHERE EXISTS (SELECT 1 FROM tt_matches WHERE id=? AND ended=0 AND expires>?)
     AND ?=1+COALESCE((SELECT MAX(ordinal) FROM tt_rounds WHERE match=? AND settled=1),0)
@@ -182,11 +184,13 @@ async function playRound(db, request, env, url, b, s, v) {
     return json({ observed: true });
   }
   if (url.pathname === '/api/rounds/hit') {
-    requireValue(Number.isSafeInteger(b.shot?.uid),422,'缺少弹药编号。');
-    const launch = await db.prepare('SELECT * FROM tt_projectiles WHERE round_id=? AND uid=?')
-      .bind(row.id,b.shot.uid).first();
-    requireValue(!row.settled && await validImpact(env.ASSETS,url.origin,row,b.target,b.shot,launch,Date.now()),
-      422,'碰撞记录无效。');
+    const launch = Number.isSafeInteger(b.shot?.uid)
+      ? await db.prepare('SELECT * FROM tt_projectiles WHERE round_id=? AND uid=?').bind(row.id,b.shot.uid).first()
+      : null;
+    const valid = !row.settled && (b.probe
+      ? await validBlockedMuzzle(env.ASSETS,url.origin,row,b.target,b.probe,b.shot,launch,Date.now())
+      : await validImpact(env.ASSETS,url.origin,row,b.target,b.shot,launch,Date.now()));
+    requireValue(valid,422,'碰撞记录无效。');
     const column = b.target.type === 0 ? 'green_hit' : 'red_hit';
     await db.prepare('UPDATE tt_rounds SET '+column+'=COALESCE('+column+',?) WHERE '+active)
       .bind(Date.now(),row.id,match.id,Date.now()).run();
