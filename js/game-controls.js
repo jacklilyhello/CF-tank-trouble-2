@@ -5,14 +5,14 @@
 
     const store = "tank-trouble-2.controls.v1";
     const actions = ["Up", "Down", "Left", "Right", "Fire"];
-    const captions = ["前进", "后退", "左转", "右转", "准备／开火"];
+    const {language, text} = TankUIText;
     const readyText = [[110,106,108,109,107], [117,113,115,116,114],
         [124,120,122,123,121], [131,127,129,130,128]];
     const legacyButton = [[164,165,162,163,161], [159,155,157,158,156],
         [170,171,168,169,167], [173,172,175,174,176]];
     const bindings = readyText.flatMap((row, p) => row.map((type, a) => ({
         id: `P${p + 1}${actions[a]}_`, player: p + 1, action: actions[a],
-        caption: captions[a], readyType: type, legacyType: legacyButton[p][a]
+        caption: text.actions[a], readyType: type, legacyType: legacyButton[p][a]
     })));
     const byId = new Map(bindings.map(b => [b.id, b]));
     const keyNames = {8:"退格", 9:"Tab", 13:"Enter", 16:"Shift", 17:"Ctrl", 18:"Alt",
@@ -40,6 +40,15 @@
         if (n >= 65 && n <= 90) return String.fromCharCode(n);
         if (n >= 112 && n <= 123) return "F" + (n - 111);
         return keyNames[n] || "Key " + n;
+    }
+
+    function settingsLabel(n) {
+        if (language === "zh") return label(n);
+        if (n >= 96 && n <= 105) return "Numpad " + (n - 96);
+        if (n >= 48 && n <= 57) return "Top Row " + (n - 48);
+        if (n === 8) return "Backspace";
+        if (n === 32) return "Space";
+        return label(n);
     }
 
     function effective(b, overrides, players) {
@@ -93,15 +102,15 @@
             const button = buttons.get(b.id);
             const n = effective(b, draft, players);
             const dynamic = b.id === "P1Fire_" && !(b.id in draft);
-            button.textContent = dynamic ? "M / 四人 Ctrl" : label(n);
+            button.textContent = dynamic ? text.defaultFire : settingsLabel(n);
             button.setAttribute("aria-pressed", String(b === capturing));
-            button.setAttribute("aria-label", describe(b) + "，" + button.textContent);
+            button.setAttribute("aria-label", text.bindingLabel(describe(b), button.textContent));
         }
     }
 
     function capture(b) {
         capturing = b;
-        status.textContent = "请按下 " + describe(b) + " 的新键。";
+        status.textContent = text.bindingPrompt(describe(b));
         render();
         buttons.get(b.id).focus();
     }
@@ -142,22 +151,22 @@
         if (event.repeat || event.isComposing) return true;
         if (event.key === "Escape") {
             capturing = null;
-            status.textContent = "已取消选键。";
+            status.textContent = text.bindingCancelled;
         } else {
             const n = code(event);
             if (!n || n >= 256 || [91, 92, 93, 229].includes(n)) {
-                status.textContent = "请选择可用于游戏的按键。";
+                status.textContent = text.bindingInvalid;
                 return true;
             }
             const next = {...draft, [capturing.id]: n};
             const collision = findConflict(next);
             if (collision) {
                 const [, first, second] = collision;
-                status.textContent = label(n) + " 键冲突：" + describe(first) + " 和 " + describe(second) + "。";
+                status.textContent = text.bindingConflict(settingsLabel(n), describe(first), describe(second));
                 return true;
             }
             draft = next;
-            status.textContent = describe(capturing) + " 已选 " + label(n) + "。保存后生效。";
+            status.textContent = text.bindingSelected(describe(capturing), settingsLabel(n));
             capturing = null;
         }
         render();
@@ -167,14 +176,14 @@
     document.getElementById("keys-default").addEventListener("click", () => {
         draft = {};
         capturing = null;
-        status.textContent = "已选原版默认键位。保存后生效。";
+        status.textContent = text.bindingDefaults;
         render();
     });
     document.getElementById("keys-cancel").addEventListener("click", () => TankShell.closePanel());
     document.getElementById("keys-save").addEventListener("click", () => {
         try { localStorage.setItem(store, JSON.stringify(draft)); }
         catch {
-            status.textContent = "浏览器无法保存键位，请允许本网站使用存储后重试。";
+            status.textContent = text.bindingStorageFailed;
             return;
         }
         saved = draft;

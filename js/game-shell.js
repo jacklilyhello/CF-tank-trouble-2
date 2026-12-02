@@ -10,8 +10,9 @@
     const dialog = panel.querySelector("[role=dialog]");
     const status = $("panel-status");
     const fullscreen = $("game-fullscreen");
+    const {language, text, guestName, errorMessage} = TankUIText;
     const blockedUntilRelease = new Set();
-    const titles = {settings:"帮助与设置", verify:"开始对局", ranking:"排行榜"};
+    const titles = {settings:text.help, verify:text.matchTitle, ranking:text.ranking};
     let visit = null;
     let widget = null;
     let allowedMode = 0;
@@ -74,24 +75,24 @@
     async function loadScores(signal, cursor) {
         $("ranking-more").hidden = true;
         $("ranking-retry").hidden = true;
-        status.textContent = "正在加载排行榜…";
+        status.textContent = text.rankingLoading;
         try {
             const {entries, nextCursor} = await TankMatch.leaderboard(cursor);
             if (signal.aborted) return;
             const rows = $("ranking-rows");
             for (const entry of entries) {
                 const row = rows.insertRow();
-                for (const value of [rows.rows.length, entry.name, entry.score]) {
+                for (const value of [rows.rows.length, guestName(String(entry.name)), entry.score]) {
                     row.insertCell().textContent = String(value);
                 }
             }
             $("ranking-table").hidden = rows.rows.length === 0;
-            status.textContent = rows.rows.length ? "" : "暂无成绩。";
+            status.textContent = rows.rows.length ? "" : text.rankingEmpty;
             nextPage = nextCursor;
             $("ranking-more").hidden = !nextCursor;
         } catch (error) {
             if (signal.aborted) return;
-            status.textContent = error.message || "排行榜加载失败。";
+            status.textContent = errorMessage(error.message, text.rankingFailed);
             $("ranking-retry").hidden = false;
         }
     }
@@ -127,10 +128,10 @@
 
     function verify(rt, destination, mode) {
         const signal = show("verify");
-        $("verify-mode").textContent = mode + " 人模式";
+        $("verify-mode").textContent = text.mode(mode);
         $("verify-retry").onclick = () => verify(rt, destination, mode);
-        $("verify-retry").textContent = "重试";
-        status.textContent = "正在开始对局…";
+        $("verify-retry").textContent = text.retry;
+        status.textContent = text.matchStarting;
         let submitting = false;
         const fail = message => {
             if (signal.aborted) return;
@@ -147,7 +148,7 @@
                 rt.changelayout = destination;
                 closePanel();
             } catch (error) {
-                fail(error.message || "开局失败，请重试。");
+                fail(errorMessage(error.message, text.matchFailed));
             }
         };
         (async () => {
@@ -158,28 +159,28 @@
                     await start();
                     return;
                 }
-                $("panel-title").textContent = "开局验证";
-                $("verify-retry").textContent = "重新验证";
-                status.textContent = "正在加载验证…";
+                $("panel-title").textContent = text.verifyTitle;
+                $("verify-retry").textContent = text.verifyRetry;
+                status.textContent = text.verifyLoading;
                 const api = await getWidgetAPI(signal);
                 if (signal.aborted) return;
-                $("verify-mode").textContent = mode + " 人模式" + (config.test ? " · 官方测试验证" : "");
-                status.textContent = "请完成验证以进入本局。";
+                $("verify-mode").textContent = text.mode(mode) + (config.test ? " · " + text.verifyTest : "");
+                status.textContent = text.verifyPrompt;
                 widget = api.render($("turnstile-widget"), {
                     sitekey: config.sitekey, action: config.action, cData: config.challenge,
-                    theme: "light", size: "flexible", retry: "never",
+                    theme: "light", size: "flexible", retry: "never", language,
                     callback: token => {
                         if (signal.aborted) return;
-                        status.textContent = "正在确认验证结果…";
+                        status.textContent = text.verifyConfirming;
                         void start(token);
                     },
                     "refresh-expired": "manual",
-                    "error-callback": () => { fail("验证未通过，请重试。"); return true; },
-                    "expired-callback": () => fail("验证已过期，请重试。"),
-                    "timeout-callback": () => fail("验证超时，请重试。")
+                    "error-callback": () => { fail(text.verifyFailed); return true; },
+                    "expired-callback": () => fail(text.verifyExpired),
+                    "timeout-callback": () => fail(text.verifyTimeout)
                 });
             } catch (error) {
-                fail(error.message || "游戏服务暂不可用，请重试。");
+                fail(errorMessage(error.message, text.serviceUnavailable));
             }
         })();
     }
@@ -232,7 +233,7 @@
     }
     function fullscreenChanged() {
         const active = nativeFullscreen() === shell || shell.classList.contains("viewport-fullscreen");
-        fullscreen.textContent = active ? "退出全屏" : "全屏";
+        fullscreen.textContent = active ? text.exitFullscreen : text.fullscreen;
         fullscreen.setAttribute("aria-pressed", String(active));
         requestAnimationFrame(resize);
     }
@@ -266,7 +267,9 @@
     document.addEventListener("fullscreenchange", fullscreenChanged);
     document.addEventListener("webkitfullscreenchange", fullscreenChanged);
     window.addEventListener("resize", resize);
-    window.addEventListener("tank-ranking-error", e => { $("game-notice").textContent = e.detail.message; });
+    window.addEventListener("tank-ranking-error", e => {
+        $("game-notice").textContent = errorMessage(e.detail.message, text.rankingRoundFailed);
+    });
 
     // Construct's keyboard, touch and mouse plugins also listen on document.
     // Keep the original form inputs editable and overlay taps outside that path.

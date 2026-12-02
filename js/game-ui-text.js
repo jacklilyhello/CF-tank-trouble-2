@@ -1,0 +1,157 @@
+(() => {
+    "use strict";
+
+    const chinese = /^zh(?:-|$)/i.test(navigator.language || navigator.languages?.[0] || "");
+    const language = chinese ? "zh" : "en";
+    const text = chinese ? {
+        help: "帮助与设置",
+        back: "返回",
+        fullscreen: "全屏",
+        exitFullscreen: "退出全屏",
+        ranking: "排行榜",
+        homeLabel: "TANK TROUBLE 2，打开 lily 个人主页",
+        settingsHint: "点击要更改的动作，再按新键。Esc 可取消选键。",
+        rankingHint: "按单人模式击败电脑的累计得分排名。",
+        rank: "排名",
+        guest: "游客",
+        score: "得分",
+        reset: "恢复默认",
+        cancel: "取消",
+        save: "保存",
+        retry: "重试",
+        more: "更多",
+        rankingLoading: "正在加载排行榜…",
+        rankingEmpty: "暂无成绩。",
+        rankingFailed: "排行榜加载失败。",
+        rankingRoundFailed: "本回合的排行榜记录暂不可用。",
+        matchTitle: "开始对局",
+        matchStarting: "正在开始对局…",
+        matchFailed: "开局失败，请重试。",
+        serviceUnavailable: "游戏服务暂不可用，请重试。",
+        mode: count => `${count} 人模式`,
+        verifyTitle: "开局验证",
+        verifyRetry: "重新验证",
+        verifyLoading: "正在加载验证…",
+        verifyTest: "官方测试验证",
+        verifyPrompt: "请完成验证以进入本局。",
+        verifyConfirming: "正在确认验证结果…",
+        verifyFailed: "验证未通过，请重试。",
+        verifyExpired: "验证已过期，请重试。",
+        verifyTimeout: "验证超时，请重试。",
+        actions: ["前进", "后退", "左转", "右转", "准备／开火"],
+        defaultFire: "M / 四人 Ctrl",
+        bindingLabel: (action, key) => `${action}，${key}`,
+        bindingPrompt: action => `请按下 ${action} 的新键。`,
+        bindingCancelled: "已取消选键。",
+        bindingInvalid: "请选择可用于游戏的按键。",
+        bindingConflict: (key, first, second) => `${key} 键冲突：${first} 和 ${second}。`,
+        bindingSelected: (action, key) => `${action} 已选 ${key}。保存后生效。`,
+        bindingDefaults: "已选原版默认键位。保存后生效。",
+        bindingStorageFailed: "浏览器无法保存键位，请允许本网站使用存储后重试。"
+    } : {
+        help: "Help & Settings",
+        back: "Back",
+        fullscreen: "Fullscreen",
+        exitFullscreen: "Exit Fullscreen",
+        ranking: "Leaderboard",
+        homeLabel: "Tank Trouble 2, open lily’s homepage",
+        settingsHint: "Select an action and press a new key. Press Esc to cancel.",
+        rankingHint: "Ranked by total wins against the computer in single-player mode.",
+        rank: "Rank",
+        guest: "Guest",
+        score: "Score",
+        reset: "Reset Defaults",
+        cancel: "Cancel",
+        save: "Save",
+        retry: "Retry",
+        more: "Show More",
+        rankingLoading: "Loading leaderboard…",
+        rankingEmpty: "No scores yet.",
+        rankingFailed: "Could not load the leaderboard.",
+        rankingRoundFailed: "This round could not be recorded on the leaderboard.",
+        matchTitle: "Start Match",
+        matchStarting: "Starting match…",
+        matchFailed: "Could not start the match. Try again.",
+        serviceUnavailable: "The game service is temporarily unavailable. Try again.",
+        mode: count => `${count}-Player Mode`,
+        verifyTitle: "Match Verification",
+        verifyRetry: "Verify Again",
+        verifyLoading: "Loading verification…",
+        verifyTest: "Official test verification",
+        verifyPrompt: "Complete verification to enter the match.",
+        verifyConfirming: "Confirming verification…",
+        verifyFailed: "Verification failed. Try again.",
+        verifyExpired: "Verification expired. Try again.",
+        verifyTimeout: "Verification timed out. Try again.",
+        actions: ["Forward", "Reverse", "Turn Left", "Turn Right", "Ready / Fire"],
+        defaultFire: "M / Ctrl in 4P",
+        bindingLabel: (action, key) => `${action}, ${key}`,
+        bindingPrompt: action => `Press a new key for ${action}.`,
+        bindingCancelled: "Key selection cancelled.",
+        bindingInvalid: "Choose a key that can be used in the game.",
+        bindingConflict: (key, first, second) => `${key} is assigned to both ${first} and ${second}.`,
+        bindingSelected: (action, key) => `${action} set to ${key}. Save to apply.`,
+        bindingDefaults: "Default controls selected. Save to apply.",
+        bindingStorageFailed: "Could not save controls. Allow this site to use browser storage and try again."
+    };
+
+    // The Worker and match client already use these messages. Translate them
+    // when displayed so API responses and gameplay remain unchanged.
+    const matchErrors = new Map([
+        ["此地址未启用对局服务。", "The match service is unavailable at this address."],
+        ["测试验证未启用。", "Test verification is unavailable."],
+        ["开局验证暂不可用。", "Match verification is temporarily unavailable."],
+        ["请求方式无效。", "Invalid request method."],
+        ["需要通过本游戏页面操作。", "Use the game page to complete this action."],
+        ["请求格式无效。", "Invalid request format."],
+        ["缺少请求内容。", "The request is missing required content."],
+        ["请求过大。", "The request is too large."],
+        ["请求内容无效。", "Invalid request content."],
+        ["无效的排行榜页码。", "Invalid leaderboard page."],
+        ["验证服务暂不可用，请重试。", "The verification service is temporarily unavailable. Try again."],
+        ["验证失败、过期或已使用，请重新验证。", "Verification failed, expired, or was already used. Verify again."],
+        ["缺少有效的开局验证。", "Complete match verification to continue."],
+        ["开局验证已过期，请重试。", "Match verification expired. Try again."],
+        ["开局验证已使用或已过期，请重试。", "Match verification expired or was already used. Try again."],
+        ["需要有效的对局凭据。", "A valid match is required."],
+        ["对局已结束或过期，请返回菜单重新开始。", "The match ended or expired. Return to the menu to start again."],
+        ["回合初始位置无效。", "Invalid round starting position."],
+        ["初始迷宫数据无效。", "Invalid starting maze data."],
+        ["回合顺序或初始位置不匹配。", "The round order or starting position did not match."],
+        ["只有单人模式参与排行榜。", "Only single-player matches count toward the leaderboard."],
+        ["回合凭据无效。", "Invalid round credential."],
+        ["找不到此回合。", "This round could not be found."],
+        ["发射记录无效。", "Invalid shot record."],
+        ["发射位置或来源无效。", "Invalid shot position or source."],
+        ["碰撞记录无效。", "Invalid collision record."],
+        ["回合碰撞与场上坦克不符。", "The round collisions did not match the tanks in play."],
+        ["正在等待回合结算。", "Waiting for the round to settle."],
+        ["回合状态已变化。", "The round status changed."],
+        ["排行榜数据库暂不可用。", "The leaderboard is temporarily unavailable."],
+        ["无此接口。", "The requested game service is unavailable."],
+        ["游戏人数无效。", "Invalid player count."],
+        ["需要当前游客会话，请重新验证。", "Your guest session is missing. Verify again."],
+        ["游戏服务暂不可用，请稍后重试。", "The game service is temporarily unavailable. Try again later."],
+        ["游戏服务暂不可用，请重试。", "The game service is temporarily unavailable. Try again."],
+        ["本回合的排行榜记录暂不可用。", "This round could not be recorded on the leaderboard."],
+        ["请重新开始对局。", "Start the match again."],
+        ["请重新开始验证。", "Restart verification."],
+        ["开局失败，请重试。", "Could not start the match. Try again."],
+        ["验证组件加载失败，请重试。", "Verification could not load. Try again."]
+    ]);
+
+    const ui = document.getElementById("game-ui");
+    ui.lang = chinese ? "zh-CN" : "en";
+    for (const element of ui.querySelectorAll("[data-ui-text]")) {
+        element.textContent = text[element.dataset.uiText];
+    }
+    document.getElementById("game-home").setAttribute("aria-label", text.homeLabel);
+
+    window.TankUIText = Object.freeze({
+        language, text,
+        guestName: name => chinese ? name : name.replace(/^游客 (?=[A-F0-9]{16}$)/, "Guest "),
+        errorMessage: (message, fallback) => matchErrors.has(message)
+            ? (chinese ? message : matchErrors.get(message))
+            : fallback
+    });
+})();

@@ -145,13 +145,13 @@
         </canvas>
     </div>
 
-    <div id="game-ui" lang="zh-CN" hidden>
-        <a id="game-home" href="https://www.lily.lat/" target="_blank" rel="noopener noreferrer" aria-label="TANK TROUBLE 2，打开 lily 个人主页">𝙏𝘼𝙉𝙆 𝙏𝙍𝙊𝙐𝘽𝙇𝙀 𝟮</a>
-        <button id="game-help" class="corner" type="button">帮助与设置</button>
-        <button id="game-back" class="corner" type="button">返回</button>
+    <div id="game-ui" hidden>
+        <a id="game-home" href="https://www.lily.lat/" target="_blank" rel="noopener noreferrer" aria-label="Tank Trouble 2, open lily’s homepage">𝙏𝘼𝙉𝙆 𝙏𝙍𝙊𝙐𝘽𝙇𝙀 𝟮</a>
+        <button id="game-help" class="corner" type="button" data-ui-text="help">Help &amp; Settings</button>
+        <button id="game-back" class="corner" type="button" data-ui-text="back">Back</button>
         <div class="game-tools">
-            <button id="game-fullscreen" class="corner" type="button" aria-pressed="false">全屏</button>
-            <button id="game-ranking" class="corner" type="button">排行榜</button>
+            <button id="game-fullscreen" class="corner" type="button" aria-pressed="false" data-ui-text="fullscreen">Fullscreen</button>
+            <button id="game-ranking" class="corner" type="button" data-ui-text="ranking">Leaderboard</button>
         </div>
         <p id="game-notice" role="status"></p>
         <div id="game-panel" hidden>
@@ -161,7 +161,7 @@
                     <a id="game-version" href="https://github.com/jacklilyhello/CF-tank-trouble-2/" target="_blank" rel="noopener noreferrer"></a>
                 </header>
                 <div id="settings-view" hidden>
-                    <p>点击要更改的动作，再按新键。Esc 可取消选键。</p>
+                    <p data-ui-text="settingsHint">Select an action and press a new key. Press Esc to cancel.</p>
                     <div id="key-groups"></div>
                 </div>
                 <div id="verify-view" hidden>
@@ -169,21 +169,27 @@
                     <div id="turnstile-widget"></div>
                 </div>
                 <div id="ranking-view" hidden>
-                    <p>按单人模式击败电脑的累计得分排名。</p>
+                    <p data-ui-text="rankingHint">Ranked by total wins against the computer in single-player mode.</p>
                     <table id="ranking-table" hidden>
-                        <thead><tr><th scope="col">排名</th><th scope="col">游客</th><th scope="col">得分</th></tr></thead>
+                        <thead>
+                            <tr>
+                                <th scope="col" data-ui-text="rank">Rank</th>
+                                <th scope="col" data-ui-text="guest">Guest</th>
+                                <th scope="col" data-ui-text="score">Score</th>
+                            </tr>
+                        </thead>
                         <tbody id="ranking-rows"></tbody>
                     </table>
                 </div>
                 <p id="panel-status" role="status" aria-live="polite"></p>
                 <footer class="dialog-actions" id="settings-actions" hidden>
-                    <button id="keys-default" type="button">恢复默认</button>
-                    <button id="keys-cancel" type="button">取消</button>
-                    <button id="keys-save" class="primary" type="button">保存</button>
+                    <button id="keys-default" type="button" data-ui-text="reset">Reset Defaults</button>
+                    <button id="keys-cancel" type="button" data-ui-text="cancel">Cancel</button>
+                    <button id="keys-save" class="primary" type="button" data-ui-text="save">Save</button>
                 </footer>
-                <button id="verify-retry" type="button" hidden>重新验证</button>
-                <button id="ranking-retry" type="button" hidden>重试</button>
-                <button id="ranking-more" type="button" hidden>更多</button>
+                <button id="verify-retry" type="button" data-ui-text="verifyRetry" hidden>Verify Again</button>
+                <button id="ranking-retry" type="button" data-ui-text="retry" hidden>Retry</button>
+                <button id="ranking-more" type="button" data-ui-text="more" hidden>Show More</button>
             </section>
         </div>
     </div>
@@ -192,6 +198,7 @@
     <script src="js/eb14e23ad0e87289c77974272595d71e7b61790f.js"></script>
     <script src="js/c2runtime.js"></script>
     <script src="js/guest-match.js"></script>
+    <script src="js/game-ui-text.js"></script>
     <script src="js/game-controls.js"></script>
     <script src="js/game-shell.js"></script>
     <script src="js/main.js"></script>
