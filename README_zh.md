@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="README.md">English</a> · <strong>简体中文</strong><br>
-  <a href="https://game6.lily.lat/">在线游玩</a> · <a href="#部署到-cloudflare">部署指南</a> · <a href="https://github.com/jacklilyhello/CF-tank-trouble-2/issues">问题反馈</a>
+  <a href="https://game6.lily.lat/"><strong>▶ 在线演示（game6.lily.lat）</strong></a> · <a href="#部署到-cloudflare">部署指南</a> · <a href="https://github.com/jacklilyhello/CF-tank-trouble-2/issues">问题反馈</a>
 </p>
 
 ![Tank Trouble 2 游戏首页，展示四种本地游玩模式](docs/images/game-menu.png)

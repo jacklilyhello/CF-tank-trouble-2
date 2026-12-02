@@ -11,7 +11,7 @@
 
 <p align="center">
   <strong>English</strong> · <a href="README_zh.md">简体中文</a><br>
-  <a href="https://game6.lily.lat/">Play online</a> · <a href="#deploy-to-cloudflare">Deployment</a> · <a href="https://github.com/jacklilyhello/CF-tank-trouble-2/issues">Issues</a>
+  <a href="https://game6.lily.lat/"><strong>▶ Live Demo (game6.lily.lat)</strong></a> · <a href="#deploy-to-cloudflare">Deployment</a> · <a href="https://github.com/jacklilyhello/CF-tank-trouble-2/issues">Issues</a>
 </p>
 
 ![Tank Trouble 2 home screen showing the four local play modes](docs/images/game-menu-en.jpg)
