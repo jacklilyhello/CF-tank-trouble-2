@@ -31,27 +31,28 @@ const env = { DB, ASSETS:{ fetch:()=>new Response(game) }, TURNSTILE_SITE_KEY:'u
 const origin='https://codex-game-menu-ranking-tank-trouble-2-game.lilyya.workers.dev';
 const production='https://game6.lily.lat';
 const dummy='XXXX.DUMMY.TOKEN.XXXX';
-let now=Date.now(), result;
+let now=Date.now(), result, siteverifyRequests=0;
 Date.now=()=>now;
 globalThis.fetch=async (_url,opts) => {
   assert.equal(_url,'https://challenges.cloudflare.com/turnstile/v0/siteverify');
+  siteverifyRequests++;
   const fields=opts.body;
   return Response.json(fields.get('secret')===env.PREVIEW_TURNSTILE_TEST_SECRET
     ? {success:fields.get('response')===dummy,hostname:'example.com'} : result);
 };
 const ctx={waitUntil(){}};
-function browser(host=origin,test=false) {
+function browser(host=origin,test=false,defaultBindings=env) {
   let cookie='', auth='';
   return {
-    async call(path,body) {
-      const url=new URL('/api/'+path,host);
+    async call(path,body,{site=host,source=site,bindings=defaultBindings}={}) {
+      const url=new URL('/api/'+path,site);
       if(test) url.searchParams.set('verification','test');
-      const headers={Cookie:cookie,Origin:host};
+      const headers={Cookie:cookie,Origin:source};
       if (auth) headers.Authorization='Bearer '+auth;
       if (body) headers['Content-Type']='application/json';
       const resp=await worker.fetch(new Request(url,{
         method:body?'POST':'GET',headers,body:body && JSON.stringify(body)
-      }),env,ctx);
+      }),bindings,ctx);
       if(resp.headers.has('Set-Cookie')) cookie=resp.headers.get('Set-Cookie').split(';')[0];
       return {status:resp.status,body:await resp.json()};
     },
@@ -169,4 +170,73 @@ await blockedMuzzle(0);
 await blockedMuzzle(1);
 now+=2*3600000;
 assert.equal((await b.call('rounds',{ordinal:2,spawn})).status,401);
+
+// Only the exact Worker variable "false" opts out of the widget. Enabling
+// verification again also rejects matches issued while the widget was off.
+const disabled={DB,ASSETS:env.ASSETS,TURNSTILE_ENABLED:'false'};
+const disabledWithTest={...disabled,PREVIEW_TURNSTILE_TEST_SECRET:env.PREVIEW_TURNSTILE_TEST_SECRET};
+const plain=browser(origin,false,disabled), stranger=browser(origin,false,disabled);
+for (const value of [undefined,false,'TRUE','False','0','']) {
+  const bindings={...env,TURNSTILE_ENABLED:value};
+  assert.equal((await plain.call('config',undefined,{bindings})).body.verificationRequired,true);
+  assert.equal((await plain.call('config',undefined,{bindings:{...disabled,TURNSTILE_ENABLED:value}})).status,503);
+}
+assert.deepEqual((await plain.call('config')).body,{verificationRequired:false,test:false});
+const official=browser(origin,true,disabledWithTest);
+assert.equal((await official.call('config')).body.verificationRequired,true);
+assert.equal((await browser(production,true,disabledWithTest).call('config')).status,403);
+const officialChallenge=await challenge(official);
+assert.equal((await official.call('matches',{mode:1,challenge:officialChallenge})).status,400);
+assert.equal((await official.call('matches',{mode:1,challenge:officialChallenge,token:'invalid'})).status,403);
+const officialToken=await openTest(official);
+const verificationsBefore=siteverifyRequests;
+const issued=await plain.call('challenges',{mode:1});
+assert.equal(issued.status,200);
+assert.equal(issued.body.verificationRequired,false);
+assert.equal(issued.body.sitekey,undefined);
+assert.equal(issued.body.expires,now+300000);
+const intent={mode:1,challenge:issued.body.challenge};
+const fixed='https://12345678-tank-trouble-2-game.lilyya.workers.dev';
+assert.equal((await plain.call('challenges',{mode:1},{source:'https://other.invalid'})).status,403);
+assert.equal((await plain.call('matches',intent,{source:'https://other.invalid'})).status,403);
+await challenge(stranger);
+assert.equal((await stranger.call('matches',intent)).status,403);
+assert.equal((await plain.call('matches',intent,{site:fixed})).status,403);
+assert.equal((await plain.call('matches',{...intent,mode:2})).status,403);
+for (const token of [null,'',dummy,'invalid']) {
+  assert.equal((await plain.call('matches',{...intent,token})).status,400);
+}
+assert.equal((await plain.call('matches',{...intent,token:'invalid'},{bindings:env})).status,403);
+const widgetIntent=await plain.call('challenges',{mode:1},{bindings:env});
+assert.equal(widgetIntent.body.verificationRequired,true);
+assert.equal((await plain.call('matches',{mode:1,challenge:widgetIntent.body.challenge})).status,403);
+
+const opened=await Promise.all([plain.call('matches',intent),plain.call('matches',intent)]);
+assert.equal(opened.filter(r=>r.status===200).length,1);
+assert.ok(opened.filter(r=>r.status!==200).every(r=>[403,409].includes(r.status) && !r.body.token));
+assert.equal((await plain.call('matches',intent)).status,403);
+const session=opened.find(r=>r.status===200).body;
+assert.equal(session.expires,now+2*3600000);
+plain.use(session.token);
+stranger.use(session.token);
+const firstRound={ordinal:1,spawn};
+assert.equal((await stranger.call('rounds',firstRound)).status,401);
+assert.equal((await plain.call('rounds',firstRound,{site:fixed})).status,401);
+assert.equal((await plain.call('rounds',firstRound,{bindings:env})).status,401);
+plain.use(officialToken);
+assert.equal((await plain.call('rounds',firstRound)).status,401);
+plain.use(session.token);
+await point(plain,1);
+const plainBoard=(await plain.call('leaderboard')).body;
+assert.deepEqual(plainBoard.entries,[{name:plainBoard.me,score:1}]);
+assert.deepEqual((await plain.call('leaderboard',undefined,{bindings:env})).body,plainBoard);
+assert.deepEqual((await stranger.call('leaderboard')).body.entries,plainBoard.entries);
+assert.ok(!(await official.call('leaderboard')).body.entries.some(row=>row.name===plainBoard.me));
+assert.deepEqual((await browser(production,false,disabled).call('leaderboard')).body.entries,[]);
+const stale=await challenge(plain);
+now+=300001;
+assert.equal((await plain.call('matches',{mode:1,challenge:stale})).status,403);
+now=session.expires;
+assert.equal((await plain.call('rounds',{ordinal:2,spawn})).status,401);
+assert.equal(siteverifyRequests,verificationsBefore);
 console.log('Worker routes and SQLite transactions verified with simulated Siteverify responses.');

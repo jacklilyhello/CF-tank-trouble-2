@@ -11,7 +11,7 @@
     const status = $("panel-status");
     const fullscreen = $("game-fullscreen");
     const blockedUntilRelease = new Set();
-    const titles = {settings:"帮助与设置", verify:"开局验证", ranking:"排行榜"};
+    const titles = {settings:"帮助与设置", verify:"开始对局", ranking:"排行榜"};
     let visit = null;
     let widget = null;
     let allowedMode = 0;
@@ -103,8 +103,7 @@
         void loadScores(signal);
     }
 
-    // The SDK starts loading with the menu. A failure can be retried without
-    // reloading the page or issuing a match before Siteverify succeeds.
+    // Only matches requiring verification wait for the SDK preloaded by the menu.
     async function getWidgetAPI(signal) {
         if (!window.turnstile && sdkFailed) {
             const old = document.querySelector('script[src^="https://challenges.cloudflare.com/turnstile/"]');
@@ -130,7 +129,8 @@
         const signal = show("verify");
         $("verify-mode").textContent = mode + " 人模式";
         $("verify-retry").onclick = () => verify(rt, destination, mode);
-        status.textContent = "正在加载验证…";
+        $("verify-retry").textContent = "重试";
+        status.textContent = "正在开始对局…";
         let submitting = false;
         const fail = message => {
             if (signal.aborted) return;
@@ -140,7 +140,6 @@
         const start = async token => {
             if (submitting || signal.aborted) return;
             submitting = true;
-            status.textContent = "正在确认验证结果…";
             try {
                 await TankMatch.start(mode, token, signal);
                 if (signal.aborted) return;
@@ -148,26 +147,39 @@
                 rt.changelayout = destination;
                 closePanel();
             } catch (error) {
-                fail(error.message || "验证失败，请重试。");
+                fail(error.message || "开局失败，请重试。");
             }
         };
         (async () => {
             try {
                 const config = await TankMatch.config(mode, signal);
+                if (signal.aborted) return;
+                if (!config.verificationRequired) {
+                    await start();
+                    return;
+                }
+                $("panel-title").textContent = "开局验证";
+                $("verify-retry").textContent = "重新验证";
+                status.textContent = "正在加载验证…";
                 const api = await getWidgetAPI(signal);
                 if (signal.aborted) return;
                 $("verify-mode").textContent = mode + " 人模式" + (config.test ? " · 官方测试验证" : "");
                 status.textContent = "请完成验证以进入本局。";
                 widget = api.render($("turnstile-widget"), {
                     sitekey: config.sitekey, action: config.action, cData: config.challenge,
-                    theme: "light", size: "flexible", callback: start, retry: "never",
+                    theme: "light", size: "flexible", retry: "never",
+                    callback: token => {
+                        if (signal.aborted) return;
+                        status.textContent = "正在确认验证结果…";
+                        void start(token);
+                    },
                     "refresh-expired": "manual",
                     "error-callback": () => { fail("验证未通过，请重试。"); return true; },
                     "expired-callback": () => fail("验证已过期，请重试。"),
                     "timeout-callback": () => fail("验证超时，请重试。")
                 });
             } catch (error) {
-                fail(error.message || "验证服务暂不可用，请重试。");
+                fail(error.message || "游戏服务暂不可用，请重试。");
             }
         })();
     }

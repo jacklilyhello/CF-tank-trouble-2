@@ -4,6 +4,7 @@ const action = 'start_match';
 const testSitekey = '1x00000000000000000000AA';
 const previewHost = /^(?:codex-game-menu-ranking|[0-9a-f]{8})-tank-trouble-2-game\.lilyya\.workers\.dev$/;
 const testSecret = /^[123]x0{31}AA$/;
+const noWidget = ':no-widget';
 const randomId = () => crypto.randomUUID().replaceAll('-', '');
 const digest = async value => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',
   new TextEncoder().encode(value))), b => b.toString(16).padStart(2,'0')).join('');
@@ -26,17 +27,21 @@ function settings(url, env) {
   requireValue(preview || url.hostname === 'game6.lily.lat', 403, '此地址未启用对局服务。');
   const test = url.searchParams.get('verification') === 'test';
   requireValue(!test || (preview && testSecret.test(env.PREVIEW_TURNSTILE_TEST_SECRET)), 403, '测试验证未启用。');
+  const verificationRequired = test || env.TURNSTILE_ENABLED !== 'false';
+  const scope = test ? 'preview-test' : preview ? 'preview-live' : 'production';
+  // Keep the public board and guest stable when the widget policy changes.
   return {
     sitekey: test ? testSitekey : env.TURNSTILE_SITE_KEY,
     secret: test ? env.PREVIEW_TURNSTILE_TEST_SECRET : env.TURNSTILE_SECRET,
-    scope: test ? 'preview-test' : preview ? 'preview-live' : 'production',
+    scope, verificationRequired, challengeScope: verificationRequired ? scope : scope + noWidget,
     host: url.hostname, test, cookie: test ? '__Host-tt-test-guest' : '__Host-tt-guest'
   };
 }
 function config(s) {
+  if (!s.verificationRequired) return { verificationRequired: false, test: false };
   requireValue(s.sitekey && s.secret && (s.test || (!/^[123]x0{20}/.test(s.sitekey) && !testSecret.test(s.secret))),
     503, '开局验证暂不可用。');
-  return { sitekey: s.sitekey, test: s.test, action };
+  return { verificationRequired: true, sitekey: s.sitekey, test: s.test, action };
 }
 
 async function readBody(request, url) {
@@ -109,18 +114,22 @@ async function verify(s, token, challenge) {
 
 async function startMatch(db, b, s, v) {
   config(s);
-  requireValue(typeof b.token === 'string' && b.token.length > 0 && b.token.length <= 2048 &&
-    /^[a-f0-9]{32}$/.test(b.challenge) && Number.isInteger(b.mode) && b.mode >= 1 && b.mode <= 4,
+  const validToken = s.verificationRequired
+    ? typeof b.token === 'string' && b.token.length > 0 && b.token.length <= 2048
+    : !Object.hasOwn(b,'token');
+  requireValue(validToken && typeof b.challenge === 'string' && /^[a-f0-9]{32}$/.test(b.challenge) &&
+    Number.isInteger(b.mode) && b.mode >= 1 && b.mode <= 4,
     400, '缺少有效的开局验证。');
   const query = 'FROM tt_challenges WHERE id=? AND scope=? AND host=? AND guest_hash=? AND mode=? AND expires>?';
-  const params = [b.challenge,s.scope,s.host,v.cookie_hash,b.mode];
+  const params = [b.challenge,s.challengeScope,s.host,v.cookie_hash,b.mode];
   const challenge = await db.prepare('SELECT id ' + query).bind(...params,Date.now()).first();
   requireValue(challenge, 403, '开局验证已过期，请重试。');
-  await verify(s,b.token,b.challenge);
+  if (s.verificationRequired) await verify(s,b.token,b.challenge);
   const token = randomId() + randomId(), hash = await digest(token);
-  // The test widget intentionally emits the same token every time. Its unique
-  // one-use server challenge is still required and is never valid on a real board.
-  const proof = await digest(s.test ? 'test:' + b.challenge : b.token);
+  // A dummy token repeats, so its proof is bound to the unique test challenge.
+  // Verified proofs remain plain SHA-256 hashes, including pre-switch matches.
+  // Mark widget-free proofs so switching verification back on invalidates them.
+  const proof = s.verificationRequired ? await digest(s.test ? 'test:' + b.challenge : b.token) : noWidget + b.challenge;
   const expires = Date.now() + 2 * 3600000;
   const results = await db.batch([
     db.prepare(`INSERT INTO tt_matches(id,guest,host,mode,challenge,proof,expires)
@@ -135,9 +144,9 @@ async function startMatch(db, b, s, v) {
 async function matchFor(db, request, s, v) {
   const auth = /^Bearer ([a-f0-9]{64})$/.exec(request.headers.get('Authorization') || '');
   requireValue(auth, 401, '需要有效的对局凭据。');
-  const row = await db.prepare('SELECT id, mode FROM tt_matches WHERE id=? AND guest=? AND host=? AND ended=0 AND expires>?')
+  const row = await db.prepare('SELECT id, mode, proof FROM tt_matches WHERE id=? AND guest=? AND host=? AND ended=0 AND expires>?')
     .bind(await digest(auth[1]),v.id,s.host,Date.now()).first();
-  requireValue(row, 401, '对局已结束或过期，请返回菜单重新开始。');
+  requireValue(row && !(s.verificationRequired && row.proof.startsWith(noWidget)), 401, '对局已结束或过期，请返回菜单重新开始。');
   return row;
 }
 async function openRound(db, match, b) {
@@ -235,10 +244,10 @@ async function route(request, env, ctx) {
   if (opening) {
     const challenge = randomId(), expires = Date.now()+300000;
     await db.prepare('INSERT INTO tt_challenges(id,guest_hash,scope,host,mode,expires) VALUES (?,?,?,?,?,?)')
-      .bind(challenge,v.cookie_hash,s.scope,s.host,b.mode,expires).run();
+      .bind(challenge,v.cookie_hash,s.challengeScope,s.host,b.mode,expires).run();
     if (Math.random() < 0.05) ctx.waitUntil(db.batch([
-      db.prepare('DELETE FROM tt_challenges WHERE id IN (SELECT id FROM tt_challenges WHERE scope=? AND host=? AND expires<? LIMIT 100)')
-        .bind(s.scope,s.host,Date.now()),
+      db.prepare('DELETE FROM tt_challenges WHERE id IN (SELECT id FROM tt_challenges WHERE scope IN (?,?) AND host=? AND expires<? LIMIT 100)')
+        .bind(s.scope,s.scope + noWidget,s.host,Date.now()),
       db.prepare(`DELETE FROM tt_matches WHERE id IN (SELECT m.id FROM tt_matches m JOIN tt_guests g ON g.id=m.guest
         WHERE g.scope=? AND m.host=? AND m.expires<? LIMIT 25)`).bind(s.scope,s.host,Date.now())
     ]));

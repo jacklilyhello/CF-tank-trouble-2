@@ -1,17 +1,19 @@
 # CF-tank-trouble-2
 game name tank trouble 2 to cloudflare
 
-This repository contains the browser release of Tank Trouble 2 V10.9. The menu, four-player keyboard settings and public leaderboard are available before starting a match. Choosing a mode starts a Turnstile check. Press each player's configured fire key to ready up. The settings panel shows the game version, while `/version.json` identifies the deployed Git commit.
+This repository contains the browser release of Tank Trouble 2 V10.9. The menu, four-player keyboard settings and public leaderboard are available before starting a match. Choosing a mode opens a match and requests Turnstile verification when the Worker requires it. Press each player's configured fire key to ready up. The settings panel shows the game version, while `/version.json` identifies the deployed Git commit.
 
 The page is published by [𝒍𝒊𝒍𝒚](https://www.lily.lat/).
 
 ## Match service
 
-The project Worker serves `/api/*` and delegates game files to Workers Static Assets. It verifies Turnstile through Siteverify and ties each limited-duration match to a guest cookie, hostname and player count. An anonymous guest keeps the same leaderboard identity across visits on the same hostname while the cookie is present. Each settled human win in the original solo mode adds one point.
+The project Worker serves `/api/*` and delegates game files to Workers Static Assets. Each match uses a single-use five-minute challenge tied to a guest cookie, hostname and player count. When enabled, Turnstile must also pass Siteverify. The resulting match credential lasts two hours. An anonymous guest keeps the same leaderboard identity across visits on the same hostname while the cookie is present. Each settled human win in the original solo mode adds one point.
 
 The `DB` binding uses the project's `tank-trouble-2-game` D1 database. Apply the SQL migrations under `migrations/` to this database before serving the API. The runtime chooses the production or preview leaderboard from the request hostname. The widget's public key is configured as `TURNSTILE_SITE_KEY`. Set `TURNSTILE_SECRET` in Cloudflare Secrets for the intended environment and authorize its exact hostnames on the widget.
 
-Cloud acceptance can use the named preview with `?verification=test` when its separate `PREVIEW_TURNSTILE_TEST_SECRET` holds the official Cloudflare test secret. This uses a separate guest cookie and score namespace. Ordinary preview visits use the project's real widget.
+Set the Worker's runtime text variable `TURNSTILE_ENABLED` to the exact string `false` to play without rendering a widget. Any other value, including an unset variable, requires Turnstile. While verification is enabled, the Worker rejects credentials issued without it. The branch preview sets this variable to `false` for direct play.
+
+Cloud acceptance can use a preview with `?verification=test` when its separate `PREVIEW_TURNSTILE_TEST_SECRET` holds the official Cloudflare test secret. This path always requires the test widget and uses a separate guest cookie and score namespace. The production hostname rejects the test mode.
 
 ## Game assets
 

@@ -30,6 +30,76 @@ async function featureTrial({browser, page, out, scene, check, snap, layout, sel
     }
     const branch = new URL(target).host;
     check(branch.endsWith('-tank-trouble-2-game.lilyya.workers.dev'), 'Expected a branch/version preview');
+    if (scene === 'ordinary') {
+        check(page.url() === target, 'Ordinary player opened a URL with a verification override');
+        const watch = () => {
+            const evidence = window.previewVerification = {widget:false,prompt:false};
+            new MutationObserver(records => {
+                const box = document.getElementById('turnstile-widget');
+                if (box && (box.childElementCount || records.some(r => (r.target === box || box.contains(r.target)) &&
+                    Array.from(r.addedNodes).some(n => n.nodeType === 1)))) evidence.widget = true;
+                const status = document.getElementById('panel-status');
+                const title = document.getElementById('panel-title');
+                if ((status?.offsetHeight && /请完成验证|正在确认验证结果/.test(status.textContent)) ||
+                    (title?.offsetHeight && title.textContent === '开局验证')) evidence.prompt = true;
+            }).observe(document, {childList:true,subtree:true,characterData:true});
+        };
+        await page.addInitScript(watch);
+        await page.evaluate(watch);
+        let settlements = 0, captchaFrames = 0, blockedSDK = 0;
+        page.on('request', request => {
+            const url = new URL(request.url());
+            if (url.origin === target.slice(0,-1) && url.pathname === '/api/rounds/settle') settlements++;
+            if (url.hostname === 'challenges.cloudflare.com' && request.isNavigationRequest()) captchaFrames++;
+        });
+        const responseFor = path => page.waitForResponse(r => new URL(r.url()).pathname === path &&
+            r.request().method() === 'POST', {timeout:25000});
+        const priorMatches = new Set(), priorRounds = new Set();
+        let firstVisitor;
+        out.ordinaryPlay = [];
+        for (const step of ['first','restart','sdk-unavailable']) {
+            const blockSDK = step === 'sdk-unavailable';
+            if (blockSDK) {
+                await page.route('https://challenges.cloudflare.com/turnstile/v0/api.js*', route => {
+                    blockedSDK++;
+                    return route.abort('blockedbyclient');
+                });
+                await page.reload({waitUntil:'domcontentloaded'});
+                await layout('Menu',25000);
+            }
+            const [match,round] = await Promise.all([responseFor('/api/matches'),responseFor('/api/rounds'),enter(1)]);
+            const request = match.request().postDataJSON();
+            const matchData = await match.json(), roundData = await round.json();
+            check(match.ok() && matchData.mode === 1 && typeof matchData.token === 'string' && matchData.token.length > 0 &&
+                !priorMatches.has(matchData.token) && request.mode === 1 && !('token' in request) &&
+                !new URL(match.url()).search, 'Expected a fresh server-issued ordinary match without a CAPTCHA token');
+            check(round.ok() && typeof roundData.round === 'string' && roundData.round.length > 0 &&
+                !priorRounds.has(roundData.round) && !new URL(round.url()).search, 'Expected a fresh ordinary server round');
+            priorMatches.add(matchData.token);
+            priorRounds.add(roundData.round);
+            await page.keyboard.press('ArrowRight',{delay:75});
+            if (step !== 'restart') await snap(blockSDK ? 'ordinary-solo-sdk-unavailable' : 'ordinary-solo');
+            const [ended] = await Promise.all([responseFor('/api/matches/end'),back()]);
+            check(ended.ok() && (await ended.json()).ended === true, 'Leaving the ordinary match did not close it');
+            const state = await page.evaluate(() => ({...window.previewVerification,sdkLoaded:typeof window.turnstile?.render === 'function'}));
+            check(!state.widget && !state.prompt && !captchaFrames, 'An ordinary match displayed a CAPTCHA');
+            if (blockSDK) check(blockedSDK > 0 && !state.sdkLoaded, 'SDK blocking fixture did not take effect');
+            const scores = await board();
+            check(typeof scores.me === 'string' && !scores.entries.some(row => row.name === scores.me) && !settlements,
+                'Leaving an unfinished ordinary match changed its fresh guest score');
+            if (firstVisitor) check(scores.me === firstVisitor, 'Returning or reloading lost the ordinary guest identity');
+            firstVisitor = scores.me;
+            out.ordinaryPlay.push({step,mode:1,match:match.status(),round:round.status(),ended:ended.status(),tokenSubmitted:false,
+                ...state,captchaFrames,blockedSDK,settlements,score:0});
+        }
+        const separateIdentity = await page.evaluate(async () => {
+            const response = await fetch('/api/leaderboard?verification=test',{cache:'no-store'});
+            return response.ok && (await response.json()).me === null;
+        });
+        check(separateIdentity,'Ordinary guest identity leaked into the test leaderboard');
+        out.separateTestIdentity = true;
+        return;
+    }
     if (scene === 'menu') {
         await back();
         await snap('normal-menu');
@@ -83,22 +153,25 @@ async function featureTrial({browser, page, out, scene, check, snap, layout, sel
         out.leaderboardRows = publicBoard.entries.length;
         await snap('leaderboard');
         await back();
-        // Delay one real challenge response so Back can be exercised even with an instant-pass test widget.
+        // Leave the genuine official widget visible even if it solves immediately.
+        // Delay only the match POST while the user returns to the menu.
         let release;
         const hold = new Promise(resolve => { release = resolve; });
-        const pattern = '**/api/challenges*';
         const handle = async route => { await hold; await route.continue().catch(() => {}); };
-        await page.route(pattern, handle);
+        const matchRoute = /\/api\/matches(?:\?|$)/;
+        await page.route(matchRoute, handle);
         try {
             await selectMode(2);
             await checkView('verify');
+            await page.waitForFunction(() => document.getElementById('turnstile-widget').childElementCount > 0 &&
+                document.getElementById('panel-title').textContent === '开局验证');
             await snap('verification');
             await back();
         } finally {
             release();
-            await page.unroute(pattern, handle);
+            await page.unroute(matchRoute, handle);
         }
-        await page.route(pattern, route => route.fulfill({status:503,contentType:'application/json',
+        await page.route('**/api/challenges*', route => route.fulfill({status:503,contentType:'application/json',
             body:JSON.stringify({error:'开局验证暂不可用'})}), {times:1});
         await selectMode(2);
         await page.locator('#verify-retry').waitFor({state:'visible'});
@@ -295,6 +368,19 @@ async function featureTrial({browser, page, out, scene, check, snap, layout, sel
         }
         await showScoredRow(observer, false);
         out.sharedScore = initial + 1;
+        const isolated = await observer.evaluate(async name => {
+            const url = new URL('/api/leaderboard',location.origin);
+            do {
+                const response = await fetch(url,{cache:'no-store'});
+                if (!response.ok) return false;
+                const data = await response.json();
+                if (data.me !== null || data.entries.some(row => row.name === name)) return false;
+                if (!data.nextCursor) return true;
+                url.searchParams.set('cursor',data.nextCursor);
+            } while (true);
+        },original.me);
+        check(isolated, 'The credited test guest appeared on the ordinary preview leaderboard');
+        out.testScoreIsolated = true;
         await showScoredRow(page, true);
         await snap('settled-board');
         await back();

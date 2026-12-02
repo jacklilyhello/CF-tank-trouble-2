@@ -126,7 +126,7 @@ async function runStudioScene(page, TARGET, COMMIT, SCENE, SCREENSHOTS, exercise
             return [box.left + b.layer.layerToCanvas(x, y, true) / rt.devicePixelRatio, box.top + b.layer.layerToCanvas(x, y, false) / rt.devicePixelRatio];
         }, match);
         for (let attempt = 0; attempt < 6; attempt++) {
-            if (SCENE === 'menu') await page.mouse.click(...point);
+            if (['menu','ordinary','real'].includes(SCENE)) await page.mouse.click(...point);
             else await page.touchscreen.tap(...point);
             try {
                 await page.waitForFunction(() => document.querySelector('#game-panel').dataset.view === 'verify' ||
@@ -241,7 +241,8 @@ async function runStudioScene(page, TARGET, COMMIT, SCENE, SCREENSHOTS, exercise
             pickupMethod: 'Original maze pickup reached with movement keys, followed by one native fire key' };
     }
     try {
-        const verification = SCENE === 'real' ? '' : '?verification=test';
+        const ordinary = ['ordinary','real'].includes(SCENE);
+        const verification = ordinary ? '' : '?verification=test';
         const res = await page.goto(TARGET + verification, { waitUntil: 'domcontentloaded', timeout: 20000 });
         out.finalHost = new URL(page.url()).host; out.status = res.status();
         check(out.finalHost === host && out.status === 200, 'Wrong game host or HTTP status');
@@ -251,16 +252,22 @@ async function runStudioScene(page, TARGET, COMMIT, SCENE, SCREENSHOTS, exercise
         });
         check(out.version.status === 200 && out.version.commit === COMMIT, 'Version mismatch');
         await layout('Menu', 25000);
-        out.credentialType = await page.evaluate(async () => {
+        const gate = await page.evaluate(async () => {
             const response = await fetch('/api/config' + location.search, {cache:'no-store', redirect:'error'});
-            if (!response.ok) return 'unavailable (HTTP ' + response.status + ')';
-            const config = await response.json();
-            if (typeof config.test !== 'boolean') throw Error('Unidentified credential type');
-            return config.test ? 'official Turnstile test widget' : 'project Turnstile widget';
+            if (!response.ok) throw Error('Match configuration HTTP ' + response.status);
+            const {test,verificationRequired,sitekey} = await response.json();
+            return {test,verificationRequired,hasSitekey:Boolean(sitekey)};
         });
-        if (SCENE === 'real') {
-            check(out.credentialType === 'project Turnstile widget', 'Real project widget unavailable');
+        check(gate.test === !ordinary && typeof gate.verificationRequired === 'boolean' &&
+            gate.hasSitekey === gate.verificationRequired, 'Unexpected server verification configuration');
+        check(!gate.test || gate.verificationRequired, 'Official test mode skipped verification');
+        out.credentialType = !gate.verificationRequired ? 'server disabled Turnstile on ordinary preview' :
+            gate.test ? 'official Turnstile test widget' : 'project Turnstile widget';
+        if (SCENE === 'real' && gate.verificationRequired) {
             await enter(1);
+        } else if (ordinary) {
+            check(!gate.verificationRequired, 'Ordinary preview did not disable Turnstile');
+            await featureTrial({page, out, scene:'ordinary', check, snap, layout, enter, target:TARGET});
         } else if (SCENE === 'fullscreen-fallback') {
             out.fullscreen = await fullscreenFallback({page, check, snap});
         } else if (['menu','keys','visitors'].includes(SCENE)) {
@@ -299,7 +306,7 @@ async function runStudioScene(page, TARGET, COMMIT, SCENE, SCREENSHOTS, exercise
 async function runProgram({ browser }, config, sceneRunner, weaponTrial, featureTrial, fullscreenFallback) {
     const missiles = ['missile', 'missile', 'missile'];
     const controls = ['mine', '1p', '2p', '3p', '4p'];
-    const suites = { 'missile-3': missiles, controls, regression: [...missiles, ...controls] };
+    const suites = { 'missile-3': missiles, controls, menu:['menu','ordinary'], regression: [...missiles, ...controls] };
     const suite = suites[config.scene];
     const scenes = suite || [config.scene];
     const trials = [];

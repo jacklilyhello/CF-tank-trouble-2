@@ -201,14 +201,25 @@
     pending = request;
     const data = await api('challenges',{ body:{ mode },signal });
     if (pending !== request || signal?.aborted) throw new DOMException('已取消','AbortError');
-    Object.assign(request,{ mode,challenge:data.challenge });
+    if (typeof data.verificationRequired !== 'boolean' || !data.challenge ||
+        (testing && !data.verificationRequired)) throw new Error('游戏服务暂不可用，请重试。');
+    Object.assign(request,{ mode,challenge:data.challenge,verificationRequired:data.verificationRequired });
     return data;
   }
 
   async function start(mode,token,signal) {
     const request = pending;
-    if (request?.mode !== mode || !request.challenge) throw new Error('请重新开始验证。');
-    const data = await api('matches',{ body:{mode,token,challenge:request.challenge},signal });
+    if (signal?.aborted) throw new DOMException('已取消','AbortError');
+    if (request?.mode !== mode || !request.challenge) throw new Error('请重新开始对局。');
+    const body = { mode,challenge:request.challenge };
+    if (request.verificationRequired) {
+      if (!token) throw new Error('请重新开始验证。');
+      body.token = token;
+    }
+    // Once sent, read the reply even if the player goes Back. A cancelled
+    // start can then close the newly issued match with its server credential.
+    const data = await api('matches',{ body });
+    if (!data.token || data.mode !== mode) throw new Error('开局失败，请重试。');
     if (pending !== request || signal?.aborted) {
       void api('matches/end',{ body:{},token:data.token,keepalive:true }).catch(() => {});
       throw new DOMException('已取消','AbortError');
